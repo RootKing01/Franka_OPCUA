@@ -2,6 +2,7 @@
 
 #include "franka_opcua_bridge/opcua_client.hpp"
 #include "franka_opcua_bridge/franka_robot.hpp"
+#include "franka_opcua_bridge/robot_config.hpp"
 
 #include <functional>
 #include <memory>
@@ -14,6 +15,8 @@
 #include <optional>
 #include <sstream>
 #include <vector>
+#include <yaml-cpp/yaml.h>
+#include <ament_index_cpp/get_package_share_directory.hpp>
 
 namespace franka_opcua_bridge
 {
@@ -54,18 +57,22 @@ std::uint8_t commandStatusValue(FrankaCommandStatus status)
 
 }  // namespace
 
-FrankaBridgeNode::FrankaBridgeNode(const std::string & robot_id)
-: Node("franka_" + robot_id + "_opcua_bridge")
+FrankaBridgeNode::FrankaBridgeNode(const RobotConfig & config)
+: Node("franka_" + config.robot_id + "_opcua_bridge")
 {
   RCLCPP_INFO(
     this->get_logger(),
     "Franka OPC UA bridge avviato per robot '%s'",
-    robot_id.c_str());
+    config.robot_id.c_str());
 
   // Creazione client OPC UA
   performance_monitor_ = std::make_shared<PerformanceMonitor>();
   last_performance_report_ = std::chrono::steady_clock::now();
-  auto client = std::make_unique<OpcuaClient>(performance_monitor_);
+  auto client = std::make_unique<OpcuaClient>(
+    config.endpoint,
+    config.username,
+    config.password_env,
+    performance_monitor_);
 
   // Creazione astrazione Franka
   auto robot = std::make_unique<FrankaRobot>(std::move(client));
@@ -85,7 +92,7 @@ FrankaBridgeNode::FrankaBridgeNode(const std::string & robot_id)
   RCLCPP_INFO(this->get_logger(), "Controllo del robot ottenuto");
 
   // Topic dei comandi
-  const std::string topic_name = "/franka_" + robot_id + "/command";
+  const std::string topic_name = "/franka_" + config.robot_id + "/command";
 
   command_subscription_ =
     this->create_subscription<franka_interfaces::msg::BridgeCommand>(
@@ -102,7 +109,7 @@ FrankaBridgeNode::FrankaBridgeNode(const std::string & robot_id)
     topic_name.c_str());
 
   // Topic dei risultati
-  const std::string result_topic = "/franka_" + robot_id + "/command_result";
+  const std::string result_topic = "/franka_" + config.robot_id + "/command_result";
 
   result_publisher_ =
     this->create_publisher<franka_interfaces::msg::BridgeResult>(result_topic, 10);
@@ -113,12 +120,12 @@ FrankaBridgeNode::FrankaBridgeNode(const std::string & robot_id)
     result_topic.c_str());
 
   // Topic invio decisioni
-  const std::string decision_request_topic = "/franka_" + robot_id + "/decision_request";
+  const std::string decision_request_topic = "/franka_" + config.robot_id + "/decision_request";
 
   decision_request_ = this->create_publisher<franka_interfaces::msg::DecisionRequest>(decision_request_topic, 10);
 
    // Topic invio decisioni
-  const std::string decision_response_topic = "/franka_" + robot_id + "/decision_response";
+  const std::string decision_response_topic = "/franka_" + config.robot_id + "/decision_response";
 
   decision_response_ =  this->create_subscription<franka_interfaces::msg::DecisionResponse>(
     decision_response_topic,
@@ -371,6 +378,34 @@ void FrankaBridgeNode::commandCallback(
   }
 }
 
+RobotConfig loadRobotConfig(
+    std::string robot_id,
+    std::string yaml_path)
+  {
+    const auto document = YAML::LoadFile(yaml_path);
+    const auto robots = document["robots"];
+
+    if(!robots.IsMap())
+    {
+      throw std::runtime_error("Il file deve contenere una mappa 'robots'.");
+    }
+
+    const auto profile = robots[robot_id];
+
+    if(!profile.IsMap())
+    {
+      throw std::runtime_error("Profilo robot mancante o non valido: " + robot_id);
+    }
+
+    return RobotConfig{
+      robot_id,
+      profile["endpoint"].as<std::string>(),
+      profile["username"].as<std::string>(),
+      profile["password_env"].as<std::string>()
+    };
+
+  }
+
 FrankaBridgeNode::~FrankaBridgeNode()
 {
   if (worker_) {
@@ -391,7 +426,18 @@ int main(int argc, char ** argv)
 
   try {
 
-    auto node = std::make_shared<franka_opcua_bridge::FrankaBridgeNode>("right");
+    const auto args = rclcpp::remove_ros_arguments(argc, argv);
+    
+    if (args.size() != 2) 
+    {
+      throw std::runtime_error("Uso: franka_bridge_node <robot_id>");
+    }
+
+    const std::string & robot_id = args[1];
+    const auto yaml_path = ament_index_cpp::get_package_share_directory("franka_opcua_bridge") + "/config/robots.yaml";
+
+    auto config = franka_opcua_bridge::loadRobotConfig(robot_id, yaml_path);
+    auto node = std::make_shared<franka_opcua_bridge::FrankaBridgeNode>(std::move(config));
 
     rclcpp::spin(node);
 

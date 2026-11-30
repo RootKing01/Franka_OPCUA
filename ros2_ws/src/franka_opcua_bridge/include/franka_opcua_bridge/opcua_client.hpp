@@ -25,7 +25,11 @@ class OpcuaClient : public IOpcUaProtocolClient
 {
 
 public:
-  explicit OpcuaClient(std::shared_ptr<PerformanceMonitor> performance_monitor = {});
+  explicit OpcuaClient(
+    std::string endpoint,
+    std::string user,
+    std::string password_env,
+    std::shared_ptr<PerformanceMonitor> performance_monitor = {});
 
   //Disabilita copia
   OpcuaClient(const OpcuaClient &) = delete;
@@ -61,6 +65,7 @@ public:
 private:
   std::string endpoint_;
   std::string user_;
+  std::string password_env_;
   UA_Client * client_ = nullptr;
   std::shared_ptr<PerformanceMonitor> performance_monitor_;
   UA_DataTypeArray custom_data_types_{
@@ -105,9 +110,6 @@ private:
   void writeKeyIntPair(UA_Client * client, std::string key, int value);
 
   UA_Int32 readKeyIntPair(UA_Client * client, std::string key);
-
-  bool setEndpointAndUser(std::string endpoint, std::string user);
-
 
 };
 

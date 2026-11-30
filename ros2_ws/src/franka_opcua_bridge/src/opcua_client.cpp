@@ -22,42 +22,16 @@
 namespace franka_opcua_bridge
 {
 
-OpcuaClient::OpcuaClient(std::shared_ptr<PerformanceMonitor> performance_monitor)
-: performance_monitor_(std::move(performance_monitor))
+OpcuaClient::OpcuaClient(
+  std::string enpoint, 
+  std::string user,
+  std::string password_env,
+  std::shared_ptr<PerformanceMonitor> performance_monitor)
+: endpoint_(std::move(enpoint)),
+  user_(std::move(user)),
+  password_env_(std::move(password_env)),  
+  performance_monitor_(std::move(performance_monitor))
 {}
-
-bool OpcuaClient::setEndpointAndUser(std::string endpoint, std::string user)
-{
-
-  //Punto da controllare: se char * occupa un'aria di memoria troppo grande per string?
-  //E' possibile che possa rappresentare un'area di memoria troppo grande? .c_str() esegue questo tipo di controlli?
-
-  char * env_endpoint = getenv(endpoint.c_str());
-
-  if (env_endpoint == nullptr) {
-
-    std::cout << "Errore nella lettura dell'endpoint.";
-
-    return false;
-  }
-
-  endpoint_ = std::string(env_endpoint);
-
-  char * env_user = getenv(user.c_str());
-
-  if (env_user == nullptr) {
-
-    std::cout << "Errore nella lettura dello username.";
-
-    return false;
-  }
-
-  user_ = std::string(env_user);
-
-  std::cout << "Endpoint ed username inizializzati correttamente dalle variabili d'ambiente.";
-  return true;
-
-}
 
 bool OpcuaClient::connect()
 {
@@ -65,11 +39,6 @@ bool OpcuaClient::connect()
   std::cerr << "[OPCUA] connect() eseguita" << std::endl;
 
   char * env_password = nullptr;
-
-  bool setted = setEndpointAndUser("FRANKA_ENDPOINT", "FRANKA_USER");
-
-  if (!setted) {return false;}
-
 
   //Alloca il client
   client_ = UA_Client_new();
@@ -87,9 +56,9 @@ bool OpcuaClient::connect()
             << config->customDataTypes->typesSize
             << std::endl;
 
-  config->timeout = 10000;
+  config->timeout = 20000;
 
-  env_password = getenv("FRANKA_PASS");
+  env_password = getenv(password_env_.c_str());
 
   if (env_password == nullptr) {
     std::cout << "Errore nel recupero della password da variabile d'ambiente.";

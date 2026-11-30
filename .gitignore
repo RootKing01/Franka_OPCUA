@@ -19,5 +19,8 @@ log/
 # Editor
 .vscode/
 
-#file env per dati login
+#file env per pwd login
 **/.env
+
+#file yaml per dati login
+*.yaml

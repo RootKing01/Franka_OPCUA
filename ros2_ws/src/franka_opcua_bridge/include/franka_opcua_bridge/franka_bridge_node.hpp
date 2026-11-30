@@ -8,11 +8,13 @@
 #include "franka_opcua_bridge/opcua_worker.hpp"
 #include "franka_interfaces/msg/decision_request.hpp"
 #include "franka_interfaces/msg/decision_response.hpp"
+#include "franka_opcua_bridge/robot_config.hpp"
 
 #include <chrono>
 #include <memory>
 #include <cstdint>
 #include <string>
+
 
 namespace franka_opcua_bridge
 {
@@ -20,7 +22,7 @@ namespace franka_opcua_bridge
 class FrankaBridgeNode : public rclcpp::Node
 {
 public:
-  explicit FrankaBridgeNode(const std::string & robot_id);
+  explicit FrankaBridgeNode(const RobotConfig & config);
 
   ~FrankaBridgeNode() override;
 
@@ -51,7 +53,8 @@ private:
 
   void decisionResponseCallback(
     const franka_interfaces::msg::DecisionResponse::SharedPtr msg);
-    
+
+
 };
 
 }  // namespace franka_opcua_bridge

@@ -12,6 +12,12 @@ find_package(geometry_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(Threads REQUIRED)
+find_package(yaml-cpp REQUIRED)
+
+find_package(ament_index_cpp REQUIRED)
+
+install(DIRECTORY config/
+  DESTINATION share/${PROJECT_NAME}/config)
 
 
 include_directories(include)
@@ -24,7 +30,7 @@ add_executable(franka_bridge_node
   src/opcua_worker.cpp
   src/performance_monitor.cpp)
 
-ament_target_dependencies(franka_bridge_node franka_interfaces rclcpp geometry_msgs sensor_msgs)
+ament_target_dependencies(franka_bridge_node franka_interfaces rclcpp geometry_msgs sensor_msgs ament_index_cpp)
 
 
 find_package(open62541 REQUIRED)
@@ -40,11 +46,11 @@ target_sources(franka_bridge_node PRIVATE
   ${PROJECT_BINARY_DIR}/src_generated/open62541/opc_ua_service_types_generated.c
 )
 
-ament_target_dependencies(franka_bridge_node franka_interfaces rclcpp geometry_msgs sensor_msgs)
 target_link_libraries(franka_bridge_node
   Eigen3::Eigen
   Threads::Threads
-  open62541::open62541)
+  open62541::open62541
+  yaml-cpp)
 add_dependencies(franka_bridge_node open62541-generator-opc-ua-service-types)
 target_include_directories(franka_bridge_node PRIVATE
     ${PROJECT_BINARY_DIR}/src_generated/open62541
