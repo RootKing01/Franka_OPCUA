@@ -9,11 +9,13 @@
 #include "franka_interfaces/msg/decision_request.hpp"
 #include "franka_interfaces/msg/decision_response.hpp"
 #include "franka_opcua_bridge/robot_config.hpp"
+#include "franka_opcua_bridge/complex_task_kind.hpp"
 
 #include <chrono>
 #include <memory>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 
 
 namespace franka_opcua_bridge
@@ -40,6 +42,8 @@ private:
   std::shared_ptr<PerformanceMonitor> performance_monitor_;
   std::chrono::steady_clock::time_point last_performance_report_{};
   std::unique_ptr<OpcuaWorker> worker_;
+
+  std::unordered_map<std::string, ComplexTaskKind> complex_tasks;
 
   void publishPendingDecisions();
   void publishPendingResults();

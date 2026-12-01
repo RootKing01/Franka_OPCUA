@@ -21,6 +21,7 @@
 namespace franka_fsm
 {
 
+
 class FrankaFsmNode : public rclcpp::Node
 {
 
@@ -31,15 +32,9 @@ public:
   ~FrankaFsmNode() override = default;
 
 private:
-  rclcpp::Publisher<franka_interfaces::msg::BridgeCommand>::SharedPtr command_publisher_;
-  rclcpp::Subscription<franka_interfaces::msg::BridgeResult>::SharedPtr result_subscription_;
 
-  rclcpp::Publisher<franka_interfaces::msg::DecisionResponse>::SharedPtr decision_response_;
-  rclcpp::Subscription<franka_interfaces::msg::DecisionRequest>::SharedPtr decision_request_;
-  std::queue<franka_interfaces::msg::DecisionRequest> pending_decisions_;
   std::condition_variable state_condition_;
   std::uint64_t next_request_id_{1};
-  std::vector<std::string> available_task_ids_;
   std::mutex state_mutex_;
   bool task_active_{false};
 
@@ -63,13 +58,26 @@ private:
   struct CommandRequest
   {
     CommandType command;
+    std::string robot_id;
     std::string task_name;
     std::string parameter;
     std::vector<std::string> single_operation_pose;
     std::optional<geometry_msgs::msg::Pose> pose;
   };
 
-  std::unordered_map<std::uint64_t, CommandType> pending_commands_;
+  struct RobotChannel
+  {
+    rclcpp::Publisher<franka_interfaces::msg::BridgeCommand>::SharedPtr command_publisher_;
+    rclcpp::Subscription<franka_interfaces::msg::BridgeResult>::SharedPtr result_subscription_;
+
+    rclcpp::Publisher<franka_interfaces::msg::DecisionResponse>::SharedPtr decision_response_;
+    rclcpp::Subscription<franka_interfaces::msg::DecisionRequest>::SharedPtr decision_request_;
+    std::queue<franka_interfaces::msg::DecisionRequest> pending_decisions_;
+    std::unordered_map<std::uint64_t, CommandType> pending_commands_;
+
+    std::vector<std::string> available_task_ids_;
+  };
+
 
   enum class FsmState
   {
@@ -99,8 +107,10 @@ private:
   };
 
   FsmState state_{FsmState::Idle};
+  std::unordered_map<std::string, RobotChannel> channel_;
 
   std::optional<std::uint64_t> sendCommand(
+    const std::string & robot_id,
     CommandType command,
     const std::string & task_name = "",
     const std::string & parameter = "",
@@ -112,9 +122,10 @@ private:
   void showAvailableCommands() const;
   void showCommandMenu(bool task_active) const;
   std::optional<CommandRequest> readCommandRequest(bool task_active);
-  bool checkFullQueue();
-  bool answerPendingDecision();
-  void waitForComplexTask(std::uint64_t request_id);
+  bool checkFullQueue(const std::string & robot_id);
+  bool answerPendingDecision(const std::string & robot_id);
+  void waitForComplexTask(const std::string & robot_id, std::uint64_t request_id);
+  void createRobotChannel(const std::string &robot_id);
 
 
 };

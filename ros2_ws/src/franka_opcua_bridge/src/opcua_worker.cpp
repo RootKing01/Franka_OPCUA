@@ -52,6 +52,24 @@ void recordCommandTimings(
   performance_monitor->record("command.processing", result.processing_duration, success);
 }
 
+std::optional<ComplexTaskConfig> complexTaskConfigFor(ComplexTaskKind kind)
+{
+  switch (kind) {
+    case ComplexTaskKind::ObjectHandling:
+      return ComplexTaskConfig{
+        "process_state",
+        0,
+        1,
+        "decision_code",
+        0,
+        "object_weight"};
+    case ComplexTaskKind::Undefined:
+      return std::nullopt;
+  }
+
+  return std::nullopt;
+}
+
 }  // namespace
 
 OpcuaWorker::OpcuaWorker(
@@ -819,6 +837,18 @@ bool OpcuaWorker::startActiveTask(const FrankaRobotCommand & command)
   }
 
   const auto started_at = std::chrono::steady_clock::now();
+  const auto config = complexTaskConfigFor(command.complex_task_kind);
+  if (!config) {
+    FrankaCommandResult result;
+    result.command_id = command.command_id;
+    result.status = FrankaCommandStatus::Rejected;
+    result.message = "Unsupported complex task kind";
+    result.finished_at = std::chrono::steady_clock::now();
+    populateCommandTimings(command, result, started_at);
+    recordCommandTimings(performance_monitor_, result);
+    pushResult(std::move(result));
+    return false;
+  }
 
   const auto status = franka_->readStatus();
   if (!status || status->has_error || status->is_running) {
@@ -834,8 +864,10 @@ bool OpcuaWorker::startActiveTask(const FrankaRobotCommand & command)
     return false;
   }
 
-  if (!franka_->setIntegerVariable("decision_code", 0) ||
-    !franka_->setIntegerVariable("process_state", 0))
+  if (!franka_->setIntegerVariable(
+      config->decision_code_key, config->initial_decision_code) ||
+    !franka_->setIntegerVariable(
+      config->process_state_key, config->initial_process_state))
   {
     FrankaCommandResult result;
     result.command_id = command.command_id;
@@ -867,6 +899,7 @@ bool OpcuaWorker::startActiveTask(const FrankaRobotCommand & command)
 
   ActiveTask task;
   task.command = command;
+  task.config = *config;
   task.state = TaskState::Starting;
   task.phase = TaskPhase::Monitoring;
   task.started_at = started_at;
@@ -1114,12 +1147,6 @@ void OpcuaWorker::processActiveTask()
     return;
   }
 
-  constexpr char PROCESS_STATE_KEY[] = "process_state";
-  constexpr char OBJECT_WEIGHT_KEY[] = "object_weight";
-  constexpr char DECISION_CODE_KEY[] = "decision_code";
-
-  constexpr int32_t WAITING_DECISION_STATE = 1;
-
   // 1. Monitoraggio dell'esecuzione della task.
   monitorActiveTask();
 
@@ -1128,6 +1155,23 @@ void OpcuaWorker::processActiveTask()
     return;
   }
 
+  switch (active_task_->command.complex_task_kind) {
+    case ComplexTaskKind::ObjectHandling:
+      processObjectHandlingTask();
+      break;
+    case ComplexTaskKind::Undefined:
+    default:
+      completeActiveTask(
+        FrankaCommandStatus::Failed,
+        "Unsupported complex task kind while processing active task");
+      break;
+  }
+}
+
+void OpcuaWorker::processObjectHandlingTask()
+{
+  const auto & config = active_task_->config;
+  
   // 2. Gestione di una risposta già ricevuta.
   if (active_task_->phase == TaskPhase::WaitingDecision) {
     auto response = takePendingDecision();
@@ -1168,11 +1212,11 @@ void OpcuaWorker::processActiveTask()
     RCLCPP_INFO(
       workerLogger(),
       "[Decision] Scrittura OPC UA: %s = %d",
-      DECISION_CODE_KEY,
+      config.decision_code_key.c_str(),
       response->decision_code);
 
     if (!franka_->setIntegerVariable(
-        DECISION_CODE_KEY,
+        config.decision_code_key,
         response->decision_code)) {
       RCLCPP_ERROR(
         workerLogger(),
@@ -1209,7 +1253,7 @@ void OpcuaWorker::processActiveTask()
   // 5. Lettura dello stato del processo.
   int32_t process_state = 0;
 
-  if (!franka_->readIntegerVariable(PROCESS_STATE_KEY, process_state)) {
+  if (!franka_->readIntegerVariable(config.process_state_key, process_state)) {
     RCLCPP_WARN(
       workerLogger(),
       "[Decision] Lettura di process_state fallita.");
@@ -1218,10 +1262,11 @@ void OpcuaWorker::processActiveTask()
 
   RCLCPP_INFO(
     workerLogger(),
-    "[Decision] process_state = %d",
+    "[Decision] %s = %d",
+    config.process_state_key.c_str(),
     process_state);
 
-  if (process_state != WAITING_DECISION_STATE) {
+  if (process_state != config.waiting_decision_state) {
     active_task_->decision_requested_for_checkpoint = false;
     return;
   }
@@ -1233,7 +1278,7 @@ void OpcuaWorker::processActiveTask()
   // 6. Lettura del peso dell'oggetto.
   int32_t object_weight = 0;
 
-  if (!franka_->readIntegerVariable(OBJECT_WEIGHT_KEY, object_weight)) {
+  if (!franka_->readIntegerVariable(config.object_weight_key, object_weight)) {
     RCLCPP_WARN(
       workerLogger(),
       "[Decision] Lettura di object_weight fallita.");
@@ -1295,7 +1340,6 @@ void OpcuaWorker::processActiveTask()
     workerLogger(),
     "[Decision] In attesa della risposta della FSM.");
 }
-
 
 void OpcuaWorker::printTree(const namespaceTree & node, std::size_t depth)
 {

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "geometry_msgs/msg/pose.hpp"
+#include "franka_opcua_bridge/complex_task_kind.hpp"
 
 namespace franka_opcua_bridge
 {
@@ -37,6 +38,7 @@ struct FrankaRobotCommand
 
   std::uint64_t command_id;
   FrankaCommandType type;
+  ComplexTaskKind complex_task_kind{ComplexTaskKind::Undefined};
   std::string task_name;
   std::string parameter;
   std::vector<std::string> task_poses;

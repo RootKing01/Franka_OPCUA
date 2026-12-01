@@ -15,162 +15,15 @@ FrankaFsmNode::FrankaFsmNode()
 : Node("franka_fsm")
 {
   RCLCPP_INFO(get_logger(), "Nodo FSM avviato.");
+  
+  declare_parameter<std::vector<std::string>>("robot_ids", {"right", "left"});
 
-  command_publisher_ = create_publisher<franka_interfaces::msg::BridgeCommand>(
-    "/franka_right/command", 10);
-
-  result_subscription_ = create_subscription<franka_interfaces::msg::BridgeResult>(
-    "/franka_right/command_result",
-    10,
-    [this](franka_interfaces::msg::BridgeResult::ConstSharedPtr msg) {
-      RCLCPP_INFO(
-        get_logger(),
-        "Risultato ricevuto: request_id=%lu status=%u task_count=%zu message='%s'",
-        static_cast<unsigned long>(msg->request_id),
-        static_cast<unsigned int>(msg->status),
-        msg->task_ids.size(),
-        msg->message.c_str());
-
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      const auto pending = pending_commands_.find(msg->request_id);
-      if (pending == pending_commands_.end()) {
-        RCLCPP_DEBUG(
-          get_logger(),
-          "Risposta non associata a una richiesta FSM: request_id=%lu",
-          static_cast<unsigned long>(msg->request_id));
-        return;
-      }
-
-      if (msg->status == franka_interfaces::msg::BridgeResult::STATUS_ACCEPTED) {
-        RCLCPP_DEBUG(
-          get_logger(),
-          "Richiesta request_id=%lu accettata; attendo esito terminale",
-          static_cast<unsigned long>(msg->request_id));
-        return;
-      }
-
-      const CommandType command = pending->second;
-      pending_commands_.erase(pending);
-      if (command == CommandType::ExecuteComplexTask) {
-        std::queue<franka_interfaces::msg::DecisionRequest> remaining_decisions;
-        while (!pending_decisions_.empty()) {
-          auto request = std::move(pending_decisions_.front());
-          pending_decisions_.pop();
-          if (request.request_id != msg->request_id) {
-            remaining_decisions.push(std::move(request));
-          }
-        }
-        pending_decisions_ = std::move(remaining_decisions);
-      }
-
-      switch (msg->status) {
-        case franka_interfaces::msg::BridgeResult::STATUS_COMPLETED:
-          if (command == CommandType::ShowTasks) {
-            available_task_ids_ = msg->task_ids;
-            RCLCPP_INFO(
-              get_logger(),
-              "Lista task aggiornata: %zu task ricevute",
-              available_task_ids_.size());
-            for (const auto & task_id : available_task_ids_) {
-              RCLCPP_INFO(get_logger(), "Task disponibile: %s", task_id.c_str());
-            }
-          }
-          if (command == CommandType::ExecuteTask ||
-            command == CommandType::ExecuteComplexTask)
-          {
-            task_active_ = false;
-            state_ = FsmState::Completed;
-            RCLCPP_INFO(
-              get_logger(),
-              "Task OPC UA completata");
-          } else if (command == CommandType::MoveToNamedPose) {
-            task_active_ = false;
-            state_ = FsmState::Completed;
-          } else if (command == CommandType::Stop) {
-            task_active_ = false;
-            state_ = FsmState::Interrupted;
-            RCLCPP_INFO(get_logger(), "Task fermata; menu comandi riabilitato");
-          } else {
-            state_ = FsmState::Idle;
-          }
-          break;
-        case franka_interfaces::msg::BridgeResult::STATUS_CANCELLED:
-          task_active_ = false;
-          state_ = FsmState::Interrupted;
-          break;
-        case franka_interfaces::msg::BridgeResult::STATUS_NOT_NEEDED:
-          task_active_ = false;
-          state_ = FsmState::Idle;
-          break;
-        case franka_interfaces::msg::BridgeResult::STATUS_REJECTED:
-        case franka_interfaces::msg::BridgeResult::STATUS_FAILED:
-        case franka_interfaces::msg::BridgeResult::STATUS_TIMEOUT:
-        case franka_interfaces::msg::BridgeResult::STATUS_NOT_READY:
-        case franka_interfaces::msg::BridgeResult::STATUS_DISCONNECTED:
-        case franka_interfaces::msg::BridgeResult::STATUS_UNKNOWN:
-        default:
-          if (command == CommandType::ExecuteTask ||
-          command == CommandType::ExecuteComplexTask ||
-          command == CommandType::MoveToNamedPose)
-          {
-            task_active_ = false;
-          }
-          state_ = FsmState::Error;
-          break;
-      }
-
-      RCLCPP_INFO(
-        get_logger(),
-        "Stato FSM aggiornato: %u",
-        static_cast<unsigned int>(state_));
-      state_condition_.notify_all();
-    });
-
-  decision_response_ = create_publisher<franka_interfaces::msg::DecisionResponse>(
-    "/franka_right/decision_response", 10);
-
-  decision_request_ = create_subscription<franka_interfaces::msg::DecisionRequest>(
-    "/franka_right/decision_request",
-    10,
-    [this](franka_interfaces::msg::DecisionRequest::ConstSharedPtr msg) {
-    RCLCPP_INFO(
-    get_logger(),
-    "[FSM] DecisionRequest ricevuta: request_id=%lu decision_id=%lu",
-    static_cast<unsigned long>(msg->request_id),
-    static_cast<unsigned long>(msg->decision_id));
-
+  for (const auto & robot_id : get_parameter("robot_ids").as_string_array())
   {
-    std::lock_guard<std::mutex> lock(state_mutex_);
-
-    const auto command = pending_commands_.find(msg->request_id);
-
-    if (command == pending_commands_.end()) {
-      RCLCPP_WARN(
-        get_logger(),
-        "[FSM] DecisionRequest ignorata: request_id=%lu non presente tra i comandi pendenti",
-        static_cast<unsigned long>(msg->request_id));
-      return;
-    }
-
-    if (command->second != CommandType::ExecuteComplexTask) {
-      RCLCPP_WARN(
-        get_logger(),
-        "[FSM] DecisionRequest ignorata: request_id=%lu non associato a ExecuteComplexTask",
-        static_cast<unsigned long>(msg->request_id));
-      return;
-    }
-
-    pending_decisions_.push(*msg);
-
-    RCLCPP_INFO(
-      get_logger(),
-      "[FSM] DecisionRequest accodata: request_id=%lu decision_id=%lu",
-      static_cast<unsigned long>(msg->request_id),
-      static_cast<unsigned long>(msg->decision_id));
+    createRobotChannel(robot_id);
   }
 
-  state_condition_.notify_all();
-  });
+  
 }
 
 
@@ -225,20 +78,20 @@ void FrankaFsmNode::runInteractiveMenu()
     switch (request->command) {
       case CommandType::Stop:
         sendCommand(
-          request->command, request->task_name, request->parameter,
+          request->robot_id, request->command, request->task_name, request->parameter,
           request->single_operation_pose, request->pose);
         continue;
       default:
-        if (checkFullQueue()) {
+        if (checkFullQueue(request->robot_id)) {
           std::cout << "Bridge's command queue is full. Wait a moment to send another command.\n ";
           continue;
         }
 
         const auto request_id = sendCommand(
-          request->command, request->task_name, request->parameter,
+          request->robot_id, request->command, request->task_name, request->parameter,
           request->single_operation_pose, request->pose);
         if (request->command == CommandType::ExecuteComplexTask && request_id) {
-          waitForComplexTask(*request_id);
+          waitForComplexTask(request->robot_id, *request_id);
         }
         continue;
     }
@@ -247,17 +100,11 @@ void FrankaFsmNode::runInteractiveMenu()
   }
 }
 
-bool FrankaFsmNode::checkFullQueue()
+bool FrankaFsmNode::checkFullQueue(const std::string & robot_id)
 {
-
-  bool full = false;
   std::lock_guard<std::mutex> lock(state_mutex_);
-
-  if (pending_commands_.size() >= 4) {full = true;}
-
-  return full;
-
-
+  const auto channel = channel_.find(robot_id);
+  return channel == channel_.end() || channel->second.pending_commands_.size() >= 4;
 }
 
 
@@ -329,16 +176,35 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
     return std::nullopt;
   }
 
-  CommandRequest request{CommandType::ShowTasks, "", "", {}, std::nullopt};
+  CommandRequest request{};
+  request.command = CommandType::ShowTasks;
+
+  std::cout << "Robot ID (";
+  bool first_robot = true;
+  for (const auto & [robot_id, channel] : channel_) {
+    (void)channel;
+    std::cout << (first_robot ? "" : ", ") << robot_id;
+    first_robot = false;
+  }
+  std::cout << "): " << std::flush;
+  if (!std::getline(std::cin, request.robot_id)) {
+    return std::nullopt;
+  }
+  if (channel_.find(request.robot_id) == channel_.end()) {
+    std::cout << "Robot ID non configurato.\n";
+    return std::nullopt;
+  }
+
   if (choice == "1") {
     request.command = CommandType::ShowTasks;
   } else if (choice == "2") {
     request.command = CommandType::ExecuteTask;
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      if (!available_task_ids_.empty()) {
+      const auto channel = channel_.find(request.robot_id);
+      if (channel != channel_.end() && !channel->second.available_task_ids_.empty()) {
         std::cout << "Task note:\n";
-        for (const auto & task_id : available_task_ids_) {
+        for (const auto & task_id : channel->second.available_task_ids_) {
           std::cout << "  " << task_id << '\n';
         }
       }
@@ -442,16 +308,23 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
   return request;
 }
 
-bool FrankaFsmNode::answerPendingDecision()
+bool FrankaFsmNode::answerPendingDecision(const std::string & robot_id)
 {
+  auto channel_it = channel_.find(robot_id);
+  if (channel_it == channel_.end()) {
+    RCLCPP_ERROR(get_logger(), "Decision request received from unknown robot '%s'", robot_id.c_str());
+    return false;
+  }
+  auto & channel = channel_it->second;
+
   franka_interfaces::msg::DecisionRequest request;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    if (pending_decisions_.empty()) {
+    if (channel.pending_decisions_.empty()) {
       std::cout << "Nessuna decisione in attesa.\n";
       return false;
     }
-    request = pending_decisions_.front();
+    request = channel.pending_decisions_.front();
   }
 
   std::cout << request.description << "\n";
@@ -490,14 +363,14 @@ bool FrankaFsmNode::answerPendingDecision()
     if (input == "s" || input == "S") {
       {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        if (!pending_decisions_.empty() &&
-          pending_decisions_.front().request_id == request.request_id &&
-          pending_decisions_.front().decision_id == request.decision_id)
+        if (!channel.pending_decisions_.empty() &&
+          channel.pending_decisions_.front().request_id == request.request_id &&
+          channel.pending_decisions_.front().decision_id == request.decision_id)
         {
-          pending_decisions_.pop();
+          channel.pending_decisions_.pop();
         }
       }
-      sendCommand(CommandType::Stop);
+      sendCommand(robot_id, CommandType::Stop);
       std::cout << "STOP inviato.\n";
       return true;
     }
@@ -514,23 +387,30 @@ bool FrankaFsmNode::answerPendingDecision()
   response.request_id = request.request_id;
   response.decision_id = request.decision_id;
   response.decision_code = decision_code;
-  decision_response_->publish(response);
+  channel.decision_response_->publish(response);
 
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    if (!pending_decisions_.empty() &&
-      pending_decisions_.front().request_id == request.request_id &&
-      pending_decisions_.front().decision_id == request.decision_id)
+    if (!channel.pending_decisions_.empty() &&
+      channel.pending_decisions_.front().request_id == request.request_id &&
+      channel.pending_decisions_.front().decision_id == request.decision_id)
     {
-      pending_decisions_.pop();
+      channel.pending_decisions_.pop();
     }
   }
   std::cout << "Decisione inviata. Task in corso: 's' per STOP\n";
   return false;
 }
 
-void FrankaFsmNode::waitForComplexTask(std::uint64_t request_id)
+void FrankaFsmNode::waitForComplexTask(
+  const std::string & robot_id,
+  std::uint64_t request_id)
 {
+  if (channel_.find(robot_id) == channel_.end()) {
+    RCLCPP_ERROR(get_logger(), "Cannot wait on unknown robot '%s'", robot_id.c_str());
+    return;
+  }
+
   std::cout << "Task complessa in esecuzione. Inserisci 's' per inviare STOP.\n";
   bool stop_sent = false;
 
@@ -540,18 +420,24 @@ void FrankaFsmNode::waitForComplexTask(std::uint64_t request_id)
       state_condition_.wait_for(
         lock,
         std::chrono::milliseconds(100),
-        [this, request_id]() {
-          return pending_commands_.find(request_id) == pending_commands_.end() ||
-                 !pending_decisions_.empty();
+        [this, robot_id, request_id]() {
+          const auto channel = channel_.find(robot_id);
+          return channel == channel_.end() ||
+                 channel->second.pending_commands_.find(request_id) ==
+                   channel->second.pending_commands_.end() ||
+                 !channel->second.pending_decisions_.empty();
         });
 
-      if (pending_commands_.find(request_id) == pending_commands_.end()) {
+      const auto channel = channel_.find(robot_id);
+      if (channel == channel_.end() ||
+        channel->second.pending_commands_.find(request_id) ==
+        channel->second.pending_commands_.end()) {
         return;
       }
 
-      if (!pending_decisions_.empty()) {
+      if (!channel->second.pending_decisions_.empty()) {
         lock.unlock();
-        stop_sent = answerPendingDecision() || stop_sent;
+        stop_sent = answerPendingDecision(robot_id) || stop_sent;
         continue;
       }
     }
@@ -565,7 +451,7 @@ void FrankaFsmNode::waitForComplexTask(std::uint64_t request_id)
     if (poll_result > 0 && (input_fd.revents & (POLLIN | POLLHUP))) {
       std::string input;
       if (!std::getline(std::cin, input) || input == "s" || input == "S") {
-        sendCommand(CommandType::Stop);
+        sendCommand(robot_id, CommandType::Stop);
         stop_sent = true;
         std::cout << "STOP inviato; attendo la fine della task.\n";
       } else {
@@ -591,12 +477,23 @@ std::string FrankaFsmNode::operationsPosePrint(const std::vector<std::string> & 
 }
 
 std::optional<std::uint64_t> FrankaFsmNode::sendCommand(
+  const std::string & robot_id,
   CommandType command,
   const std::string & taskName,
   const std::string & parameter,
   const std::vector<std::string> & operationPose,
   const std::optional<geometry_msgs::msg::Pose> & pose)
 {
+
+  const auto channel_it = channel_.find(robot_id);
+  
+  if(channel_it == channel_.end())
+  {
+    RCLCPP_WARN(get_logger(), "Id robot sconosciuto");
+    return std::nullopt;
+  }
+  auto & channel = channel_it->second;
+
 
   const bool requires_parameter =
     command == CommandType::ExecuteTask ||
@@ -677,7 +574,7 @@ std::optional<std::uint64_t> FrankaFsmNode::sendCommand(
   const auto request_id = message.request_id;
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
-    pending_commands_[request_id] = command;
+    channel.pending_commands_[request_id] = command;
     state_ = FsmState::WaitingForResult;
     if (command == CommandType::ExecuteTask ||
       command == CommandType::ExecuteComplexTask ||
@@ -696,12 +593,179 @@ std::optional<std::uint64_t> FrankaFsmNode::sendCommand(
     message.task_name.c_str(),
     message.parameter.c_str(),
     operations_text.c_str());
-  command_publisher_->publish(message);
+  channel.command_publisher_->publish(message);
   RCLCPP_INFO(
     get_logger(), "Comando pubblicato con request_id=%lu",
     static_cast<unsigned long>(request_id));
   return request_id;
 }
+
+
+void FrankaFsmNode::createRobotChannel(const std::string &robot_id)
+{
+    auto [it, inserted] = channel_.try_emplace(robot_id);
+    auto & channel = it->second;
+
+    channel.command_publisher_ = create_publisher<franka_interfaces::msg::BridgeCommand>(
+                                "/franka_" + robot_id + "/command", 10);
+
+    channel.result_subscription_ = create_subscription<franka_interfaces::msg::BridgeResult>(
+    "/franka_" + robot_id + "/command_result",
+    10,
+    [this, robot_id](franka_interfaces::msg::BridgeResult::ConstSharedPtr msg) {
+      auto &channel = channel_.at(robot_id);
+      RCLCPP_INFO(
+        get_logger(),
+        "Risultato ricevuto: request_id=%lu status=%u task_count=%zu message='%s'",
+        static_cast<unsigned long>(msg->request_id),
+        static_cast<unsigned int>(msg->status),
+        msg->task_ids.size(),
+        msg->message.c_str());
+
+      std::lock_guard<std::mutex> lock(state_mutex_);
+      const auto pending = channel.pending_commands_.find(msg->request_id);
+      if (pending == channel.pending_commands_.end()) {
+        RCLCPP_DEBUG(
+          get_logger(),
+          "Risposta non associata a una richiesta FSM: request_id=%lu",
+          static_cast<unsigned long>(msg->request_id));
+        return;
+      }
+
+      if (msg->status == franka_interfaces::msg::BridgeResult::STATUS_ACCEPTED) {
+        RCLCPP_DEBUG(
+          get_logger(),
+          "Richiesta request_id=%lu accettata; attendo esito terminale",
+          static_cast<unsigned long>(msg->request_id));
+        return;
+      }
+
+      const CommandType command = pending->second;
+      channel.pending_commands_.erase(pending);
+      if (command == CommandType::ExecuteComplexTask) {
+        std::queue<franka_interfaces::msg::DecisionRequest> remaining_decisions;
+        while (!channel.pending_decisions_.empty()) {
+          auto request = std::move(channel.pending_decisions_.front());
+          channel.pending_decisions_.pop();
+          if (request.request_id != msg->request_id) {
+            remaining_decisions.push(std::move(request));
+          }
+        }
+        channel.pending_decisions_ = std::move(remaining_decisions);
+      }
+
+      switch (msg->status) {
+        case franka_interfaces::msg::BridgeResult::STATUS_COMPLETED:
+          if (command == CommandType::ShowTasks) {
+            channel.available_task_ids_ = msg->task_ids;
+            RCLCPP_INFO(
+              get_logger(),
+              "Lista task aggiornata: %zu task ricevute",
+              channel.available_task_ids_.size());
+            for (const auto & task_id : channel.available_task_ids_) {
+              RCLCPP_INFO(get_logger(), "Task disponibile: %s", task_id.c_str());
+            }
+          }
+          if (command == CommandType::ExecuteTask ||
+            command == CommandType::ExecuteComplexTask)
+          {
+            task_active_ = false;
+            state_ = FsmState::Completed;
+            RCLCPP_INFO(
+              get_logger(),
+              "Task OPC UA completata");
+          } else if (command == CommandType::MoveToNamedPose) {
+            task_active_ = false;
+            state_ = FsmState::Completed;
+          } else if (command == CommandType::Stop) {
+            task_active_ = false;
+            state_ = FsmState::Interrupted;
+            RCLCPP_INFO(get_logger(), "Task fermata; menu comandi riabilitato");
+          } else {
+            state_ = FsmState::Idle;
+          }
+          break;
+        case franka_interfaces::msg::BridgeResult::STATUS_CANCELLED:
+          task_active_ = false;
+          state_ = FsmState::Interrupted;
+          break;
+        case franka_interfaces::msg::BridgeResult::STATUS_NOT_NEEDED:
+          task_active_ = false;
+          state_ = FsmState::Idle;
+          break;
+        case franka_interfaces::msg::BridgeResult::STATUS_REJECTED:
+        case franka_interfaces::msg::BridgeResult::STATUS_FAILED:
+        case franka_interfaces::msg::BridgeResult::STATUS_TIMEOUT:
+        case franka_interfaces::msg::BridgeResult::STATUS_NOT_READY:
+        case franka_interfaces::msg::BridgeResult::STATUS_DISCONNECTED:
+        case franka_interfaces::msg::BridgeResult::STATUS_UNKNOWN:
+        default:
+          if (command == CommandType::ExecuteTask ||
+          command == CommandType::ExecuteComplexTask ||
+          command == CommandType::MoveToNamedPose)
+          {
+            task_active_ = false;
+          }
+          state_ = FsmState::Error;
+          break;
+      }
+
+      RCLCPP_INFO(
+        get_logger(),
+        "Stato FSM aggiornato: %u",
+        static_cast<unsigned int>(state_));
+      state_condition_.notify_all();
+    });
+
+    channel_.decision_response_ = create_publisher<franka_interfaces::msg::DecisionResponse>(
+    "/franka_"+ robot_id + "/decision_response", 10);
+
+    channel_.decision_request_ = create_subscription<franka_interfaces::msg::DecisionRequest>(
+    "/franka_" + robot_id + "/decision_request",
+    10,
+    [this, robot_id](franka_interfaces::msg::DecisionRequest::ConstSharedPtr msg) {
+
+    auto &channel = channel_.at(robot_id);
+    RCLCPP_INFO(
+    get_logger(),
+    "[FSM] DecisionRequest ricevuta: request_id=%lu decision_id=%lu",
+    static_cast<unsigned long>(msg->request_id),
+    static_cast<unsigned long>(msg->decision_id));
+
+    {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+
+    const auto command = channel.pending_commands_.find(msg->request_id);
+
+    if (command == channel.pending_commands_.end()) {
+      RCLCPP_WARN(
+        get_logger(),
+        "[FSM] DecisionRequest ignorata: request_id=%lu non presente tra i comandi pendenti",
+        static_cast<unsigned long>(msg->request_id));
+      return;
+    }
+
+    if (command->second != CommandType::ExecuteComplexTask) {
+      RCLCPP_WARN(
+        get_logger(),
+        "[FSM] DecisionRequest ignorata: request_id=%lu non associato a ExecuteComplexTask",
+        static_cast<unsigned long>(msg->request_id));
+      return;
+    }
+
+    channel.pending_decisions_.push(*msg);
+
+    RCLCPP_INFO(
+      get_logger(),
+      "[FSM] DecisionRequest accodata: request_id=%lu decision_id=%lu",
+      static_cast<unsigned long>(msg->request_id),
+      static_cast<unsigned long>(msg->decision_id));
+    }
+
+    state_condition_.notify_all();
+  });
+
+  }
 
 
 } //namespace franka_fsm

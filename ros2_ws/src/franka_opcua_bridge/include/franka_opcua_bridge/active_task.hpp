@@ -8,6 +8,7 @@
 
 #include "franka_opcua_bridge/interfaces/task_state.hpp"
 #include "franka_opcua_bridge/commands/franka_command.hpp"
+#include "franka_opcua_bridge/complex_task_kind.hpp"
 
 namespace franka_opcua_bridge{
 
@@ -21,6 +22,7 @@ namespace franka_opcua_bridge{
     struct ActiveTask {
         
         FrankaRobotCommand command;
+        ComplexTaskConfig config;
         TaskState state{TaskState::Starting};
         TaskPhase phase{TaskPhase::Monitoring};
 

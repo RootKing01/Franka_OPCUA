@@ -121,6 +121,8 @@ private:
 
   void processActiveTask();
 
+  void processObjectHandlingTask();
+
 };
 
 

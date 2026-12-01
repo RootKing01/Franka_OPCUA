@@ -3,6 +3,7 @@
 #include "franka_opcua_bridge/opcua_client.hpp"
 #include "franka_opcua_bridge/franka_robot.hpp"
 #include "franka_opcua_bridge/robot_config.hpp"
+#include "franka_opcua_bridge/complex_task_kind.hpp"
 
 #include <functional>
 #include <memory>
@@ -58,7 +59,8 @@ std::uint8_t commandStatusValue(FrankaCommandStatus status)
 }  // namespace
 
 FrankaBridgeNode::FrankaBridgeNode(const RobotConfig & config)
-: Node("franka_" + config.robot_id + "_opcua_bridge")
+: Node("franka_" + config.robot_id + "_opcua_bridge"),
+  complex_tasks(config.complex_tasks)
 {
   RCLCPP_INFO(
     this->get_logger(),
@@ -259,6 +261,7 @@ void FrankaBridgeNode::commandCallback(
   bool priority = false;
   std::string parameter;
   std::vector<std::string> taskPoses;
+  ComplexTaskKind complex_task_kind{ComplexTaskKind::Undefined};
 
   switch (msg->command) {
     case franka_interfaces::msg::BridgeCommand::COMMAND_OPEN_BRAKES:
@@ -291,17 +294,30 @@ void FrankaBridgeNode::commandCallback(
       parameter = msg->parameter;
       break;
 
-    case franka_interfaces::msg::BridgeCommand::COMMAND_EXECUTE_COMPLEX_TASK:
+    case franka_interfaces::msg::BridgeCommand::COMMAND_EXECUTE_COMPLEX_TASK:{
       if (msg->parameter.empty()) {
         publishRejected(
-        msg->request_id,
-        "Task ID is required",
-        received_at);
+          msg->request_id,
+          "Task ID is required",
+          received_at);
         return;
       }
-    command_type = FrankaCommandType::ExecuteComplexTask;
-    parameter = msg->parameter;
-    break;
+
+      const auto task_kind = complex_tasks.find(msg->parameter);
+      if(task_kind == complex_tasks.end()){
+        publishRejected(
+          msg->request_id,
+          "Complex task not identified",
+          received_at);
+        return;
+      }
+
+      complex_task_kind = task_kind->second;
+
+      command_type = FrankaCommandType::ExecuteComplexTask;
+      parameter = msg->parameter;
+      break;
+    }
     case franka_interfaces::msg::BridgeCommand::COMMAND_STOP:
       command_type = FrankaCommandType::Stop;
       priority = true;
@@ -349,6 +365,7 @@ void FrankaBridgeNode::commandCallback(
 
   FrankaRobotCommand robot_command;
   robot_command.command_id = msg->request_id;
+  robot_command.complex_task_kind = complex_task_kind;
   robot_command.type = command_type;
   robot_command.parameter = parameter;
   robot_command.task_name = msg->task_name;
@@ -397,11 +414,30 @@ RobotConfig loadRobotConfig(
       throw std::runtime_error("Profilo robot mancante o non valido: " + robot_id);
     }
 
+    std::unordered_map<std::string, ComplexTaskKind> complex_tasks;
+
+    for(const auto entry : profile["complex_tasks"]){
+
+      const auto task_id = entry.first.as<std::string>();
+      const auto kind_name = entry.second.as<std::string>();
+
+      if (kind_name == "object_handling")
+      {
+        complex_tasks.emplace(task_id, ComplexTaskKind::ObjectHandling);
+      
+      } else {
+        
+        throw std::runtime_error("Tipo di task complessa non riconosciuta: " + kind_name);
+
+      }
+    }
+
     return RobotConfig{
       robot_id,
       profile["endpoint"].as<std::string>(),
       profile["username"].as<std::string>(),
-      profile["password_env"].as<std::string>()
+      profile["password_env"].as<std::string>(),
+      std::move(complex_tasks)
     };
 
   }
