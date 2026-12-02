@@ -16,9 +16,9 @@ FrankaFsmNode::FrankaFsmNode()
 {
   RCLCPP_INFO(get_logger(), "Nodo FSM avviato.");
   
-  declare_parameter<std::vector<std::string>>("robot_ids", {"right", "left"});
+  const auto robot_ids = declare_parameter<std::vector<std::string>>("robot_ids", {"right", "left"});
 
-  for (const auto & robot_id : get_parameter("robot_ids").as_string_array())
+  for (const auto & robot_id : robot_ids)
   {
     createRobotChannel(robot_id);
   }
@@ -34,7 +34,9 @@ void FrankaFsmNode::runInteractiveMenu()
     bool task_active = false;
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      task_active = task_active_;
+      task_active = std::any_of(
+        channel_.begin(), channel_.end(),
+        [](const auto & entry) { return entry.second.task_active_; });
     }
 
     showMainMenu(task_active);
@@ -50,7 +52,10 @@ void FrankaFsmNode::runInteractiveMenu()
 
     if (choice == "3") {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      if (task_active_) {
+      const bool any_task_active = std::any_of(
+        channel_.begin(), channel_.end(),
+        [](const auto & entry) { return entry.second.task_active_; });
+      if (any_task_active) {
         std::cout << "Task ancora attiva: invia STOP prima di terminare.\n";
         continue;
       }
@@ -63,7 +68,9 @@ void FrankaFsmNode::runInteractiveMenu()
     }
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
-      task_active = task_active_;
+      task_active = std::any_of(
+        channel_.begin(), channel_.end(),
+        [](const auto & entry) { return entry.second.task_active_; });
     }
     showCommandMenu(task_active);
 
@@ -118,7 +125,7 @@ void FrankaFsmNode::showMainMenu(bool task_active) const
 
   if (task_active) {
     std::cout <<
-      "Task attiva: invia STOP per troncare il task, invia comandi successivi (massimo 5)  o uscire.\n";
+      "Task attiva: invia STOP per troncare il task; l'uscita resta disabilitata.\n";
   }
   std::cout << "> " << std::flush;
 }
@@ -575,12 +582,12 @@ std::optional<std::uint64_t> FrankaFsmNode::sendCommand(
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     channel.pending_commands_[request_id] = command;
-    state_ = FsmState::WaitingForResult;
+    channel.state_ = FsmState::WaitingForResult;
     if (command == CommandType::ExecuteTask ||
       command == CommandType::ExecuteComplexTask ||
       command == CommandType::MoveToNamedPose)
     {
-      task_active_ = true;
+      channel.task_active_ = true;
     }
   }
 
@@ -669,29 +676,29 @@ void FrankaFsmNode::createRobotChannel(const std::string &robot_id)
           if (command == CommandType::ExecuteTask ||
             command == CommandType::ExecuteComplexTask)
           {
-            task_active_ = false;
-            state_ = FsmState::Completed;
+            channel.task_active_ = false;
+            channel.state_ = FsmState::Completed;
             RCLCPP_INFO(
               get_logger(),
               "Task OPC UA completata");
           } else if (command == CommandType::MoveToNamedPose) {
-            task_active_ = false;
-            state_ = FsmState::Completed;
+            channel.task_active_ = false;
+            channel.state_ = FsmState::Completed;
           } else if (command == CommandType::Stop) {
-            task_active_ = false;
-            state_ = FsmState::Interrupted;
+            channel.task_active_ = false;
+            channel.state_ = FsmState::Interrupted;
             RCLCPP_INFO(get_logger(), "Task fermata; menu comandi riabilitato");
           } else {
-            state_ = FsmState::Idle;
+            channel.state_ = FsmState::Idle;
           }
           break;
         case franka_interfaces::msg::BridgeResult::STATUS_CANCELLED:
-          task_active_ = false;
-          state_ = FsmState::Interrupted;
+          channel.task_active_ = false;
+          channel.state_ = FsmState::Interrupted;
           break;
         case franka_interfaces::msg::BridgeResult::STATUS_NOT_NEEDED:
-          task_active_ = false;
-          state_ = FsmState::Idle;
+          channel.task_active_ = false;
+          channel.state_ = FsmState::Idle;
           break;
         case franka_interfaces::msg::BridgeResult::STATUS_REJECTED:
         case franka_interfaces::msg::BridgeResult::STATUS_FAILED:
@@ -704,23 +711,23 @@ void FrankaFsmNode::createRobotChannel(const std::string &robot_id)
           command == CommandType::ExecuteComplexTask ||
           command == CommandType::MoveToNamedPose)
           {
-            task_active_ = false;
+            channel.task_active_ = false;
           }
-          state_ = FsmState::Error;
+          channel.state_ = FsmState::Error;
           break;
       }
 
       RCLCPP_INFO(
         get_logger(),
         "Stato FSM aggiornato: %u",
-        static_cast<unsigned int>(state_));
+        static_cast<unsigned int>(channel.state_));
       state_condition_.notify_all();
     });
 
-    channel_.decision_response_ = create_publisher<franka_interfaces::msg::DecisionResponse>(
+    channel.decision_response_ = create_publisher<franka_interfaces::msg::DecisionResponse>(
     "/franka_"+ robot_id + "/decision_response", 10);
 
-    channel_.decision_request_ = create_subscription<franka_interfaces::msg::DecisionRequest>(
+    channel.decision_request_ = create_subscription<franka_interfaces::msg::DecisionRequest>(
     "/franka_" + robot_id + "/decision_request",
     10,
     [this, robot_id](franka_interfaces::msg::DecisionRequest::ConstSharedPtr msg) {

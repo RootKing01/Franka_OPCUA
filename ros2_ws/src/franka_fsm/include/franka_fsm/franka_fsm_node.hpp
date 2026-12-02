@@ -36,7 +36,6 @@ private:
   std::condition_variable state_condition_;
   std::uint64_t next_request_id_{1};
   std::mutex state_mutex_;
-  bool task_active_{false};
 
   enum class CommandType
   {
@@ -65,20 +64,6 @@ private:
     std::optional<geometry_msgs::msg::Pose> pose;
   };
 
-  struct RobotChannel
-  {
-    rclcpp::Publisher<franka_interfaces::msg::BridgeCommand>::SharedPtr command_publisher_;
-    rclcpp::Subscription<franka_interfaces::msg::BridgeResult>::SharedPtr result_subscription_;
-
-    rclcpp::Publisher<franka_interfaces::msg::DecisionResponse>::SharedPtr decision_response_;
-    rclcpp::Subscription<franka_interfaces::msg::DecisionRequest>::SharedPtr decision_request_;
-    std::queue<franka_interfaces::msg::DecisionRequest> pending_decisions_;
-    std::unordered_map<std::uint64_t, CommandType> pending_commands_;
-
-    std::vector<std::string> available_task_ids_;
-  };
-
-
   enum class FsmState
   {
     Idle,
@@ -90,6 +75,21 @@ private:
     Completed,
     Interrupted,
     Error
+  };
+
+  struct RobotChannel
+  {
+    rclcpp::Publisher<franka_interfaces::msg::BridgeCommand>::SharedPtr command_publisher_;
+    rclcpp::Subscription<franka_interfaces::msg::BridgeResult>::SharedPtr result_subscription_;
+
+    rclcpp::Publisher<franka_interfaces::msg::DecisionResponse>::SharedPtr decision_response_;
+    rclcpp::Subscription<franka_interfaces::msg::DecisionRequest>::SharedPtr decision_request_;
+    std::queue<franka_interfaces::msg::DecisionRequest> pending_decisions_;
+    std::unordered_map<std::uint64_t, CommandType> pending_commands_;
+
+    std::vector<std::string> available_task_ids_;
+    bool task_active_{false};
+    FsmState state_{FsmState::Idle};
   };
 
   enum class BridgeStatus
@@ -106,7 +106,6 @@ private:
     Disconnected
   };
 
-  FsmState state_{FsmState::Idle};
   std::unordered_map<std::string, RobotChannel> channel_;
 
   std::optional<std::uint64_t> sendCommand(
