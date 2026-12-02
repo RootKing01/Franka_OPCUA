@@ -7,6 +7,7 @@
 #include "franka_interfaces/msg/decision_request.hpp"
 #include "franka_interfaces/msg/decision_response.hpp"
 #include "geometry_msgs/msg/pose.hpp"
+#include "franka_fsm/workflow.hpp"
 
 #include <cstdint>
 #include <condition_variable>
@@ -35,6 +36,7 @@ private:
 
   std::condition_variable state_condition_;
   std::uint64_t next_request_id_{1};
+  std::uint64_t next_workflow_id_{1};
   std::mutex state_mutex_;
 
   enum class CommandType
@@ -51,7 +53,8 @@ private:
     MoveToNamedPose,
     SaveCurrentPose,
     SaveExplicitPose,
-    ExecuteComplexTask
+    ExecuteComplexTask,
+    Workflow
   };
 
   struct CommandRequest
@@ -60,6 +63,7 @@ private:
     std::string robot_id;
     std::string task_name;
     std::string parameter;
+    WorkflowRequest workflow_request;
     std::vector<std::string> single_operation_pose;
     std::optional<geometry_msgs::msg::Pose> pose;
   };
@@ -86,6 +90,7 @@ private:
     rclcpp::Subscription<franka_interfaces::msg::DecisionRequest>::SharedPtr decision_request_;
     std::queue<franka_interfaces::msg::DecisionRequest> pending_decisions_;
     std::unordered_map<std::uint64_t, CommandType> pending_commands_;
+    std::unordered_map<std::uint64_t, ParticipantState> terminal_workflow_results_;
 
     std::vector<std::string> available_task_ids_;
     bool task_active_{false};
@@ -122,8 +127,12 @@ private:
   void showCommandMenu(bool task_active) const;
   std::optional<CommandRequest> readCommandRequest(bool task_active);
   bool checkFullQueue(const std::string & robot_id);
-  bool answerPendingDecision(const std::string & robot_id);
+  bool answerPendingDecision(
+    const std::string & robot_id,
+    const std::vector<std::string> & stop_targets = {});
   void waitForComplexTask(const std::string & robot_id, std::uint64_t request_id);
+  void executeWorkflow(const WorkflowRequest & request);
+  void waitForWorkflow(Workflow & workflow);
   void createRobotChannel(const std::string &robot_id);
 
 
