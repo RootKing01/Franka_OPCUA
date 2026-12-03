@@ -1,4 +1,7 @@
 #include "franka_fsm/franka_fsm_node.hpp"
+#include <yaml-cpp/yaml.h>
+#include <ament_index_cpp/get_package_share_directory.hpp>
+#include "franka_fsm/workflow_definition.hpp"
 
 #include <array>
 #include <algorithm>
@@ -16,6 +19,10 @@ FrankaFsmNode::FrankaFsmNode()
 : Node("franka_fsm")
 {
   RCLCPP_INFO(get_logger(), "Nodo FSM avviato.");
+
+  const auto yaml_path = ament_index_cpp::get_package_share_directory("franka_fsm") + "/config/workflows.yaml";
+
+  workflow_catalog_ = loadWorkflowCatalog(yaml_path);
   
   const auto robot_ids = declare_parameter<std::vector<std::string>>("robot_ids", {"right", "left"});
 
@@ -1079,6 +1086,106 @@ void FrankaFsmNode::createRobotChannel(const std::string &robot_id)
   });
 
   }
+
+
+
+WorkflowCatalog loadWorkflowCatalog(std::string yaml_path){
+
+  const auto document = YAML::LoadFile(yaml_path);
+
+  const auto workflows = document["workflows"];
+
+  if(!workflows || !workflows.IsMap()){
+    throw std::runtime_error("Errore durante l'inizializzazione dei workflows");   
+  }
+
+  WorkflowCatalog workflow_catalog;
+  for(const auto entry : workflows){
+
+    const auto workflow_id = entry.first.as<std::string>();
+    const auto operation = entry.second;
+
+    if (!operation.IsMap()){
+      
+      throw std::runtime_error("Caricamento mappa delle operazioni NON andata a buon fine.");
+    }
+
+
+    const auto behavior_node = operation["behavior"];
+    const auto behavior = behavior_node
+    ? parseCooperativeBehavior(behavior_node.as<std::string>())
+    : CooperativeBehavior::Steps;
+
+    const auto roles = operation["roles"];
+    const auto steps = operation["steps"];
+
+    WorkflowDefinition definition_workflow;
+
+    definition_workflow.behavior = behavior;
+
+    if (!roles || !roles.IsMap()){
+      
+      throw std::runtime_error("Caricamento ruoli NON andato a buon fine.");
+    }
+
+    for (const auto role_entry : roles){
+
+      const auto role_name = role_entry.first.as<std::string>();
+      const auto task_name = role_entry.second["task_id"].as<std::string>();
+      definition_workflow.task_id_by_role.emplace(role_name, task_name);
+
+    }
+
+    if (!steps || !steps.IsSequence()){
+      
+      throw std::runtime_error("Caricamento steps NON andato a buon fine.");
+    }
+
+    for (const auto steps_entry : steps){
+
+      const auto type = steps_entry["type"].as<std::string>();
+      const auto checkpoints = steps_entry["checkpoints"];
+
+      if (!checkpoints || !checkpoints.IsSequence())
+      {
+        throw std::runtime_error("Attesa una lista di checkpoint nel workflow: " + workflow_id);
+      }
+
+      std::vector<CheckpointRef> refs;
+      for (const auto checkpoints_entry : checkpoints){
+
+        const auto role = checkpoints_entry["role"].as<std::string>();
+        
+        const auto & task_id_by_role = definition_workflow.task_id_by_role;
+        if (task_id_by_role.find(role) == task_id_by_role.end()) {
+            throw std::runtime_error("Ruolo '" + role + "' non definito nel workflow '" + workflow_id + "'");
+        }
+
+        refs.push_back({role, checkpoints_entry["checkpoint"].as<std::string>()});
+      
+      }
+
+      if (type == "wait_all"){
+       
+        definition_workflow.steps.emplace_back(WaitAll{std::move(refs)});
+      
+      } else if (type == "release"){
+
+        definition_workflow.steps.emplace_back(Release{std::move(refs)});
+      
+      } else {
+
+        throw std::runtime_error("Tipo di step sconosciuto: " + type);
+      }
+
+    }
+
+    workflow_catalog.emplace(workflow_id, definition_workflow);
+ }
+
+ return workflow_catalog;
+
+}
 
 
 } //namespace franka_fsm

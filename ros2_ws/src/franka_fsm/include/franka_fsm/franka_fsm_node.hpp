@@ -8,6 +8,7 @@
 #include "franka_interfaces/msg/decision_response.hpp"
 #include "geometry_msgs/msg/pose.hpp"
 #include "franka_fsm/workflow.hpp"
+#include "franka_fsm/workflow_definition.hpp"
 
 #include <cstdint>
 #include <condition_variable>
@@ -112,6 +113,7 @@ private:
   };
 
   std::unordered_map<std::string, RobotChannel> channel_;
+  WorkflowCatalog workflow_catalog_;
 
   std::optional<std::uint64_t> sendCommand(
     const std::string & robot_id,
