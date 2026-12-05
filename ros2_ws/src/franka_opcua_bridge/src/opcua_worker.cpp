@@ -52,17 +52,30 @@ void recordCommandTimings(
   performance_monitor->record("command.processing", result.processing_duration, success);
 }
 
-std::optional<ComplexTaskConfig> complexTaskConfigFor(ComplexTaskKind kind)
+std::optional<ComplexTaskConfig> complexTaskConfigFor(ComplexTaskKind kind, const std::string & task_id)
 {
   switch (kind) {
-    case ComplexTaskKind::ObjectHandling:
-      return ComplexTaskConfig{
+    case ComplexTaskKind::ObjectHandling: {
+      ComplexTaskConfig config{
         "process_state",
         0,
         1,
         "decision_code",
         0,
-        "object_weight"};
+        "object_weight",
+        std::nullopt};
+
+      if(task_id == "ricevi_pezzo"){
+        config.release_checkpoint = ReleaseCheckpointConfig{
+          2,  //valore che la task scrive in process_state
+          "in_attesa", // Id del checkpoint usato in workflows.yaml
+          "continue", // chiave OPC UA che la task controlla
+          1 //valore che il worker scrive al via libera
+        };
+      }
+
+      return config;
+    }
     case ComplexTaskKind::Undefined:
       return std::nullopt;
   }
@@ -251,7 +264,7 @@ bool OpcuaWorker::enqueuePriority(FrankaRobotCommand command)
       return false;
     }
 
-    if (is_stop && stop_pending_) {
+    if (stop_pending_) {
       RCLCPP_WARN(
         workerLogger(), "Comando stop %lu rifiutato: uno stop e' gia' pendente",
         static_cast<unsigned long>(command_id));
@@ -426,6 +439,13 @@ void OpcuaWorker::run()
               FrankaCommandStatus::Cancelled,
               "Task cancelled by STOP");
           }
+
+        } else if(command->type == FrankaCommandType::ReleaseCheckpoint) {
+          
+          auto result = executeCommand(*command);
+          populateCommandTimings(*command, result, execution_started_at);
+          recordCommandTimings(performance_monitor_, result);
+          pushResult(std::move(result));
 
         } else {
 
@@ -664,7 +684,34 @@ FrankaCommandResult OpcuaWorker::executeCommand(const FrankaRobotCommand & comma
         result.finished_at = std::chrono::steady_clock::now();
         return result;
       }
+    
+    case FrankaCommandType::ReleaseCheckpoint: {
 
+      if(!active_task_ || active_task_->command.command_id != command.target_task_request_id){
+        
+        result.status = FrankaCommandStatus::Rejected;
+        result.message = "ReleaseCheckpoint does not match the active task";
+        result.finished_at = std::chrono::steady_clock::now();
+        return result;
+      }
+
+      if (!active_task_->pending_release || active_task_->pending_release->checkpoint_id != command.checkpoint_id){
+        result.status = FrankaCommandStatus::Rejected;
+        result.message = "Task is not waiting at the requested checkpoint";
+        result.finished_at = std::chrono::steady_clock::now();
+        return result;
+      }
+
+      const auto & release = *active_task_->pending_release;
+      success = franka_->setIntegerVariable(release.variable_key, release.value);
+      message = success ? "Checkpoint released" : "Failed to write checkpoint release";
+
+      if (success) {
+        active_task_->pending_release.reset();
+      }
+
+    break;
+    }
     case FrankaCommandType::MoveToNamedPose: {
         const MotionResult motion = franka_->moveToNamedPose(
           command.task_name,
@@ -837,7 +884,7 @@ bool OpcuaWorker::startActiveTask(const FrankaRobotCommand & command)
   }
 
   const auto started_at = std::chrono::steady_clock::now();
-  const auto config = complexTaskConfigFor(command.complex_task_kind);
+  const auto config = complexTaskConfigFor(command.complex_task_kind, command.parameter);
   if (!config) {
     FrankaCommandResult result;
     result.command_id = command.command_id;
@@ -1111,12 +1158,34 @@ bool OpcuaWorker::pushDecisionRequest(FrankaDecisionRequest request)
   return true;
 }
 
+ void OpcuaWorker::pushTaskEvent(TaskCheckpointEvent checkpoint){
+
+  std::lock_guard<std::mutex> lock(event_mutex_);
+
+  task_events_.push(std::move(checkpoint));
+
+ }
+
 std::optional<FrankaDecisionResponse> OpcuaWorker::takePendingDecision()
 {
   std::lock_guard<std::mutex> lock(decision_mutex_);
 
   return pending_decision_;
 }
+
+std::optional<TaskCheckpointEvent> OpcuaWorker::tryGetTaskEvent(){
+
+  std::lock_guard<std::mutex> lock(event_mutex_);
+
+  if(task_events_.empty()){
+    return std::nullopt;
+  }
+
+  auto event = std::move(task_events_.front());
+  task_events_.pop();
+  return event;
+}
+
 
 bool OpcuaWorker::completeDecision(
   uint64_t request_id,
@@ -1265,6 +1334,42 @@ void OpcuaWorker::processObjectHandlingTask()
     "[Decision] %s = %d",
     config.process_state_key.c_str(),
     process_state);
+
+  const auto & checkpoint = config.release_checkpoint;
+
+  if(checkpoint && process_state == checkpoint->waiting_state)
+  {
+    active_task_->decision_requested_for_checkpoint = false;
+
+    if(!active_task_->release_checkpoint_observed){
+    
+      active_task_->pending_release = PendingRelease{
+        checkpoint->checkpoint_id,
+        checkpoint->variable_key,
+        checkpoint->value
+      };
+
+      pushTaskEvent(TaskCheckpointEvent{
+        active_task_->command.command_id,
+        checkpoint->checkpoint_id
+      });
+
+      active_task_->release_checkpoint_observed = true;
+
+      RCLCPP_INFO(
+        workerLogger(), "In attesa del via libera a '%s'",
+        checkpoint->checkpoint_id.c_str());
+    }
+
+    return;
+
+  }
+
+  if(active_task_->release_checkpoint_observed){
+    active_task_->release_checkpoint_observed = false;
+    active_task_->pending_release.reset();
+  }
+
 
   if (process_state != config.waiting_decision_state) {
     active_task_->decision_requested_for_checkpoint = false;

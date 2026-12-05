@@ -59,10 +59,16 @@ std::optional<FrankaRobotCommand> FrankaCommandManager::waitAndPop()
 
   condition_.wait(
     lock, [this] {
-      return !command_queue.empty() || !priority_queue.empty() || shutdown_requested_;
+      return !command_queue.empty() || !priority_queue.empty() || pending_stop_.has_value() || shutdown_requested_;
     });
 
   if (shutdown_requested_) {return std::nullopt;}
+
+  if(pending_stop_.has_value()){
+    auto stop_command = std::move(*pending_stop_);
+    pending_stop_.reset();
+    return stop_command;
+  }
 
   if (!priority_queue.empty()) {
     FrankaRobotCommand command = std::move(priority_queue.front());
@@ -83,6 +89,12 @@ std::optional<FrankaRobotCommand> FrankaCommandManager::tryPop()
 {
 
   std::lock_guard<std::mutex> lock(mutex_);
+
+  if(pending_stop_.has_value()){
+    auto stop_command = std::move(*pending_stop_);
+    pending_stop_.reset();
+    return stop_command;
+  }
 
   if (!priority_queue.empty()) {
     auto command = std::move(priority_queue.front());
@@ -106,6 +118,14 @@ std::optional<FrankaRobotCommand> FrankaCommandManager::tryPopPriority()
 {
   std::lock_guard<std::mutex> lock(mutex_);
 
+   if (pending_stop_.has_value()){
+
+    auto stop_command = std::move(*pending_stop_);
+    pending_stop_.reset();
+    return stop_command;
+  }
+
+
   if (priority_queue.empty()) {
     return std::nullopt;
   }
@@ -124,7 +144,9 @@ std::optional<std::vector<FrankaRobotCommand>> FrankaCommandManager::enqueueStop
 
   if (shutdown_requested_) {return std::nullopt;}
 
-  if (priority_queue.size() >= capacity_) {return std::nullopt;}
+  if (pending_stop_.has_value()){
+    return std::nullopt;
+  }
 
   std::vector<FrankaRobotCommand> cancelled;
   while (!command_queue.empty()) {
@@ -133,7 +155,14 @@ std::optional<std::vector<FrankaRobotCommand>> FrankaCommandManager::enqueueStop
     command_queue.pop();
   }
 
-  priority_queue.push(std::move(stop_command));
+  while (!priority_queue.empty()) {
+
+    cancelled.push_back(std::move(priority_queue.front()));
+    priority_queue.pop();
+  }
+
+  pending_stop_ = std::move(stop_command);
+ 
   condition_.notify_one();
 
   return cancelled;
@@ -176,7 +205,7 @@ std::size_t FrankaCommandManager::prioritySize() const
 
   std::lock_guard<std::mutex> lock(mutex_);
 
-  return priority_queue.size();
+  return priority_queue.size() + (pending_stop_.has_value() ? 1 : 0);
 
 }
 
@@ -195,9 +224,7 @@ bool FrankaCommandManager::priorityEmpty() const
 
   std::lock_guard<std::mutex> lock(mutex_);
 
-  if (priority_queue.size() == 0) {return true;}
-
-  return false;
+  return priority_queue.empty() && !pending_stop_.has_value();
 }
 
 }

@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <string>
+#include <optional>
 
 namespace franka_opcua_bridge{
 
@@ -10,6 +11,14 @@ namespace franka_opcua_bridge{
     {
         Undefined,
         ObjectHandling
+    };
+
+    //Come riconoscere l'attesa e quale scrittura OPC UA la sblocca
+    struct ReleaseCheckpointConfig {
+        std::int32_t waiting_state;
+        std::string checkpoint_id;
+        std::string variable_key;
+        std::int32_t value;
     };
 
     struct ComplexTaskConfig {
@@ -20,6 +29,7 @@ namespace franka_opcua_bridge{
         std::string decision_code_key;
         std::int32_t initial_decision_code;
         std::string object_weight_key;
+        std::optional<ReleaseCheckpointConfig> release_checkpoint;
     };
 
 }

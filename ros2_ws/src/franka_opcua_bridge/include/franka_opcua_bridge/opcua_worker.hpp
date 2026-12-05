@@ -37,6 +37,12 @@ enum class WorkerStatus
 
 };
 
+//L'avviso da inviare alla FSM: "Questa esecuzione ha raggiunto questo checkpoint"
+struct TaskCheckpointEvent{
+  std::uint64_t request_id;
+  std::string checkpoint_id;
+};
+
 class OpcuaWorker
 {
 
@@ -61,6 +67,8 @@ public:
 
   // Il bridge preleva le richieste di decisione generate dal worker.
   std::optional<FrankaDecisionRequest> tryGetDecisionRequest();
+
+  std::optional<TaskCheckpointEvent> tryGetTaskEvent();
 
   // Il bridge consegna al worker la risposta ricevuta dalla FSM.
   bool submitDecision(const FrankaDecisionResponse& response);
@@ -98,6 +106,11 @@ private:
   // Protegge la comunicazione tra worker e callback ROS2.
   mutable std::mutex decision_mutex_;
 
+  //La coda che raccoglie gli elementi che rappresentano il raggiungimento di un checkpoint
+  std::queue<TaskCheckpointEvent> task_events_;
+
+  mutable std::mutex event_mutex_;
+
 
   void run();
 
@@ -106,6 +119,8 @@ private:
   void pushResult(FrankaCommandResult result);
 
   bool pushDecisionRequest(FrankaDecisionRequest request);
+
+  void pushTaskEvent(TaskCheckpointEvent checkpoint);
 
   std::unique_ptr<RobotStatus> robotStatus();
 

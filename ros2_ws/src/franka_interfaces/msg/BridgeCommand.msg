@@ -17,6 +17,7 @@ uint8 COMMAND_MOVE_TO_NAMED_POSE=10       # Move to a named or explicitly saved 
 uint8 COMMAND_SAVE_CURRENT_POSE=11        # Save the robot's current Cartesian pose.
 uint8 COMMAND_SAVE_EXPLICIT_POSE=12       # Save the pose supplied in the pose field.
 uint8 COMMAND_EXECUTE_COMPLEX_TASK=13     # Start a complex task and monitor it asynchronously.
+uint8 COMMAND_RELEASE_CHECKPOINT=14
 
 # Correlation identifier chosen by the sender of the command.
 uint64 request_id
@@ -39,3 +40,6 @@ string[] single_operation_pose
 
 # Optional Cartesian pose used by SAVE_EXPLICIT_POSE.
 geometry_msgs/Pose pose
+
+uint64 target_task_request_id
+string checkpoint_id

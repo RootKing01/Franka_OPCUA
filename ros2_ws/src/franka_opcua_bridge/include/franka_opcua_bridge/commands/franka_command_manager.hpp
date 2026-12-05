@@ -41,6 +41,7 @@ private:
   mutable std::mutex mutex_;
   std::size_t capacity_;
   bool shutdown_requested_ = false;
+  std::optional<FrankaRobotCommand> pending_stop_;
   std::condition_variable condition_;
 
 };

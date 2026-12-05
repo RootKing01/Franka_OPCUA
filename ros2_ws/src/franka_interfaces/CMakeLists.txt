@@ -10,6 +10,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 	"msg/BridgeResult.msg"
 	"msg/DecisionRequest.msg"
 	"msg/DecisionResponse.msg"
+	"msg/TaskEvent.msg"
 	DEPENDENCIES geometry_msgs
 )
 

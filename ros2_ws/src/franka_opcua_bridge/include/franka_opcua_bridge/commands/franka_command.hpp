@@ -29,7 +29,8 @@ enum class FrankaCommandType
   ShowTasks,
   ShowAddressSpaceNodes,
   SwitchToExec,
-  ExecuteComplexTask
+  ExecuteComplexTask,
+  ReleaseCheckpoint
 
 };
 
@@ -41,6 +42,8 @@ struct FrankaRobotCommand
   ComplexTaskKind complex_task_kind{ComplexTaskKind::Undefined};
   std::string task_name;
   std::string parameter;
+  std::uint64_t target_task_request_id;
+  std::string checkpoint_id;
   std::vector<std::string> task_poses;
   std::optional<geometry_msgs::msg::Pose> pose;
   std::chrono::steady_clock::time_point created_at;

@@ -6,6 +6,7 @@
 #include "franka_interfaces/msg/bridge_result.hpp"
 #include "franka_interfaces/msg/decision_request.hpp"
 #include "franka_interfaces/msg/decision_response.hpp"
+#include "franka_interfaces/msg/task_event.hpp"
 #include "geometry_msgs/msg/pose.hpp"
 #include "franka_fsm/workflow.hpp"
 #include "franka_fsm/workflow_definition.hpp"
@@ -89,6 +90,7 @@ private:
 
     rclcpp::Publisher<franka_interfaces::msg::DecisionResponse>::SharedPtr decision_response_;
     rclcpp::Subscription<franka_interfaces::msg::DecisionRequest>::SharedPtr decision_request_;
+
     std::queue<franka_interfaces::msg::DecisionRequest> pending_decisions_;
     std::unordered_map<std::uint64_t, CommandType> pending_commands_;
     std::unordered_map<std::uint64_t, ParticipantState> terminal_workflow_results_;
@@ -96,6 +98,12 @@ private:
     std::vector<std::string> available_task_ids_;
     bool task_active_{false};
     FsmState state_{FsmState::Idle};
+  };
+
+  struct PendingCheckpoints{
+    std::string robot_id;
+    std::uint64_t request_id;
+    std::string checkpoint_id;
   };
 
   enum class BridgeStatus
@@ -111,6 +119,10 @@ private:
     NotReady,
     Disconnected
   };
+
+  rclcpp::Subscription<franka_interfaces::msg::TaskEvent>::SharedPtr task_event_;
+  std::queue<PendingCheckpoints> pending_checkpoints_;
+
 
   std::unordered_map<std::string, RobotChannel> channel_;
   WorkflowCatalog workflow_catalog_;
@@ -134,8 +146,15 @@ private:
     const std::vector<std::string> & stop_targets = {});
   void waitForComplexTask(const std::string & robot_id, std::uint64_t request_id);
   void executeWorkflow(const WorkflowRequest & request);
-  void waitForWorkflow(Workflow & workflow);
   void createRobotChannel(const std::string &robot_id);
+  void startStepWorkflow(Workflow & workflow);
+
+
+  using AdvanceWorkflow = void (FrankaFsmNode::*)(Workflow &, const WorkflowDefinition &);
+
+  void waitForWorkflow(Workflow & workflow, const WorkflowDefinition & definition, AdvanceWorkflow advance);
+  void advanceStepWorkflow(Workflow & workflow, const WorkflowDefinition & definition);
+
 
 
 };

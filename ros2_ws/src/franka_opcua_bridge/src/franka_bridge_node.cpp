@@ -60,7 +60,9 @@ std::uint8_t commandStatusValue(FrankaCommandStatus status)
 
 FrankaBridgeNode::FrankaBridgeNode(const RobotConfig & config)
 : Node("franka_" + config.robot_id + "_opcua_bridge"),
+  robot_id_(config.robot_id),
   complex_tasks(config.complex_tasks)
+  
 {
   RCLCPP_INFO(
     this->get_logger(),
@@ -137,10 +139,13 @@ FrankaBridgeNode::FrankaBridgeNode(const RobotConfig & config)
       this,
       std::placeholders::_1));
 
+  task_event_ = this->create_publisher<franka_interfaces::msg::TaskEvent>("/franka/task_event", 10);
+
   result_timer_ = this->create_wall_timer(
     std::chrono::milliseconds(50),
     [this]() {publishPendingResults();
-              publishPendingDecisions();});
+              publishPendingDecisions();
+              publishPendingTaskEvents();});
 
 
 }
@@ -226,6 +231,20 @@ void FrankaBridgeNode::publishPendingDecisions()
 
     decision_request_->publish(msg);
 
+  }
+}
+
+void FrankaBridgeNode::publishPendingTaskEvents(){
+
+  while(auto event = worker_->tryGetTaskEvent()){
+    franka_interfaces::msg::TaskEvent msg;
+
+    msg.robot_id = robot_id_;
+    msg.request_id = event->request_id;
+    msg.event_type = franka_interfaces::msg::TaskEvent::EVENT_CHECKPOINT_REACHED;
+    msg.checkpoint_id = event->checkpoint_id;
+
+    task_event_->publish(msg);
   }
 }
 
@@ -358,6 +377,16 @@ void FrankaBridgeNode::commandCallback(
       command_type = FrankaCommandType::SaveExplicitPose;
       parameter = msg->parameter;
       break;
+    
+    case franka_interfaces::msg::BridgeCommand::COMMAND_RELEASE_CHECKPOINT:
+      if (msg->target_task_request_id == 0 || msg->checkpoint_id.empty()){
+          publishRejected(
+          msg->request_id, "ReleaseCheckpoint requires a target task request ID and a checkpoint ID", received_at);
+        return;
+      }
+      command_type = FrankaCommandType::ReleaseCheckpoint;
+      priority = true;
+      break;
     default:
       publishRejected(msg->request_id, "Unknown command", received_at);
       return;
@@ -369,6 +398,8 @@ void FrankaBridgeNode::commandCallback(
   robot_command.type = command_type;
   robot_command.parameter = parameter;
   robot_command.task_name = msg->task_name;
+  robot_command.target_task_request_id = msg->target_task_request_id;
+  robot_command.checkpoint_id = msg->checkpoint_id;
 
   if (msg->command == franka_interfaces::msg::BridgeCommand::COMMAND_SAVE_EXPLICIT_POSE) {
     robot_command.pose = msg->pose;
