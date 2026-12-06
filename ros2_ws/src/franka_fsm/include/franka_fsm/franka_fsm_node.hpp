@@ -162,10 +162,9 @@ private:
   void waitForWorkflow(Workflow & workflow, const WorkflowDefinition & definition, AdvanceWorkflow advance);
   void advanceStepWorkflow(Workflow & workflow, const WorkflowDefinition & definition);
   std::optional<std::uint64_t> sendReleaseCheckpoint(
-    const std::string & robot_id,
-    std::uint64_t target_task_request_id,
-    const std::string & checkpoint_id
-  );
+    const Workflow & workflow,
+    const WorkflowParticipant & target,
+    const std::string & checkpoint_id);
 
   std::optional<std::string> readConsoleLine(bool blocking);
 

@@ -34,6 +34,7 @@ public:
   virtual bool closeBrakes() = 0;
   virtual bool areBrakesOpen() = 0;
 
+  // Returns nullptr when the controller status cannot be read.
   virtual std::unique_ptr<RobotStatus> readStatus() = 0;
 
   virtual std::vector<double> readJointAngles() = 0;

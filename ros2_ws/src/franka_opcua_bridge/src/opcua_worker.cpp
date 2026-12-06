@@ -695,9 +695,35 @@ FrankaCommandResult OpcuaWorker::executeCommand(const FrankaRobotCommand & comma
         return result;
       }
 
-      if (!active_task_->pending_release || active_task_->pending_release->checkpoint_id != command.checkpoint_id){
+      if (active_task_->status_unavailable_since || active_task_->next_stop_retry) {
+        result.status = FrankaCommandStatus::Rejected;
+        result.message = "Cannot release checkpoint while task status is unknown or stopping";
+        result.finished_at = std::chrono::steady_clock::now();
+        return result;
+      }
+
+      const auto & config = active_task_->config;
+      const auto & checkpoint = config.release_checkpoint;
+      if (!checkpoint || !active_task_->pending_release ||
+        active_task_->pending_release->checkpoint_id != command.checkpoint_id)
+      {
         result.status = FrankaCommandStatus::Rejected;
         result.message = "Task is not waiting at the requested checkpoint";
+        result.finished_at = std::chrono::steady_clock::now();
+        return result;
+      }
+
+      std::int32_t process_state = 0;
+      if (!franka_->readIntegerVariable(config.process_state_key, process_state)) {
+        result.status = FrankaCommandStatus::Failed;
+        result.message = "Cannot read process state before checkpoint release";
+        result.finished_at = std::chrono::steady_clock::now();
+        return result;
+      }
+
+      if (process_state != checkpoint->waiting_state || abort_requested_.load()) {
+        result.status = FrankaCommandStatus::Rejected;
+        result.message = "Checkpoint is no longer waiting or STOP is pending";
         result.finished_at = std::chrono::steady_clock::now();
         return result;
       }
@@ -963,26 +989,37 @@ bool OpcuaWorker::startActiveTask(const FrankaRobotCommand & command)
   return true;
 }
 
-void OpcuaWorker::monitorActiveTask()
+bool OpcuaWorker::monitorActiveTask()
 {
-  if (!active_task_) {
-    return;
-  }
-
   constexpr auto kExecutionTimeout = std::chrono::seconds(60);
+  constexpr auto kStopRetryInterval = std::chrono::seconds(1);
   const auto now = std::chrono::steady_clock::now();
   auto active_duration = now - active_task_->started_at -
     active_task_->decision_wait_duration;
   if (active_task_->decision_wait_started) {
     active_duration -= now - *active_task_->decision_wait_started;
   }
-  if (active_duration >= kExecutionTimeout) {
-    const bool stopped = franka_->stop();
-    completeActiveTask(
-      FrankaCommandStatus::Timeout,
-      stopped ? "Timed out waiting for complex task completion; stop requested" :
-      "Timed out waiting for complex task completion; stop failed");
-    return;
+  const bool status_timed_out = active_task_->status_unavailable_since &&
+    now - *active_task_->status_unavailable_since >= kExecutionTimeout;
+  if (active_task_->next_stop_retry || active_duration >= kExecutionTimeout || status_timed_out) {
+    if (active_task_->next_stop_retry) {
+      if (now < *active_task_->next_stop_retry) {
+        return false;
+      }
+      const auto status = franka_->readStatus();
+      if (status && !status->is_running) {
+        completeActiveTask(FrankaCommandStatus::Timeout, "Robot idle after complex task timeout");
+        return false;
+      }
+    }
+
+    if (franka_->stop()) {
+      completeActiveTask(FrankaCommandStatus::Timeout, "Complex task timed out; STOP succeeded");
+    } else {
+      active_task_->next_stop_retry = std::chrono::steady_clock::now() + kStopRetryInterval;
+      RCLCPP_WARN(workerLogger(), "Complex task timed out; STOP failed and will be retried");
+    }
+    return false;
   }
 
   auto status = franka_->readStatus();
@@ -990,21 +1027,20 @@ void OpcuaWorker::monitorActiveTask()
   // Non siamo riusciti a leggere lo stato: non possiamo sapere
   // se il robot sia ancora occupato.
   if (!status) {
-    RCLCPP_WARN_THROTTLE(
-      workerLogger(),
-      *rclcpp::Clock::make_shared(),
-      5000,
-      "Unable to read robot status while monitoring active task");
-
-    return;
+    if (!active_task_->status_unavailable_since) {
+      active_task_->status_unavailable_since = now;
+      RCLCPP_WARN(workerLogger(), "Unable to read robot status while monitoring active task");
+    }
+    return false;
   }
+  active_task_->status_unavailable_since.reset();
 
   if (status->has_error) {
     completeActiveTask(
       FrankaCommandStatus::Failed,
       status->error_message.empty() ? "Robot reported an error during complex task" :
       status->error_message);
-    return;
+    return false;
   }
 
   const std::string & expected_task_id = active_task_->command.parameter;
@@ -1015,7 +1051,7 @@ void OpcuaWorker::monitorActiveTask()
     // L'ID potrebbe non essere ancora disponibile durante
     // la fase iniziale di avvio.
     if (status->active_task_id.empty()) {
-      return;
+      return false;
     }
 
     // Non è la task che abbiamo richiesto.
@@ -1030,13 +1066,13 @@ void OpcuaWorker::monitorActiveTask()
         expected_task_id.c_str(),
         status->active_task_id.c_str());
 
-      return;
+      return false;
     }
 
     active_task_->execution_observed = true;
     active_task_->state = TaskState::Running;
 
-    return;
+    return true;
   }
 
   // Il robot non è in esecuzione.
@@ -1053,6 +1089,7 @@ void OpcuaWorker::monitorActiveTask()
         "Task completed successfully");
     }
   }
+  return false;
 }
 
 
@@ -1212,15 +1249,7 @@ bool OpcuaWorker::completeDecision(
 
 void OpcuaWorker::processActiveTask()
 {
-  if (!active_task_) {
-    return;
-  }
-
-  // 1. Monitoraggio dell'esecuzione della task.
-  monitorActiveTask();
-
-  if (!active_task_) {
-    RCLCPP_INFO(workerLogger(), "[Decision] Task non più attiva.");
+  if (!active_task_ || !monitorActiveTask()) {
     return;
   }
 

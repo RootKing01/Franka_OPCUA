@@ -39,6 +39,8 @@ namespace franka_opcua_bridge{
         std::uint64_t next_decision_id{1};
         std::chrono::steady_clock::duration decision_wait_duration{};
         std::optional<std::chrono::steady_clock::time_point> decision_wait_started;
+        std::optional<std::chrono::steady_clock::time_point> status_unavailable_since;
+        std::optional<std::chrono::steady_clock::time_point> next_stop_retry;
         std::optional<PendingRelease> pending_release;
         bool release_checkpoint_observed{false};
     };

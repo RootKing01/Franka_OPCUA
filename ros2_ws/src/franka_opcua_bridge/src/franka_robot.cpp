@@ -158,15 +158,13 @@ TaskExecutionResult FrankaRobot::executeNamedTask(
 
   while (std::chrono::steady_clock::now() < deadline) {
     const auto status = readStatus();
-    if (!status || status->has_error) {
-      const std::string message = status ? status->error_message :
-        "Failed to read robot execution status";
-      return {TaskState::Failed, message};
+    if (status && status->has_error) {
+      return {TaskState::Failed, status->error_message};
     }
 
-    if (status->is_running && status->active_task_name == task_id) {
+    if (status && status->is_running && status->active_task_name == task_id) {
       state = TaskState::Running;
-    } else if (state == TaskState::Running) {
+    } else if (status && state == TaskState::Running) {
       if (!status->is_running) {
         return {TaskState::Completed, "Task completed"};
       }
@@ -250,11 +248,6 @@ std::unique_ptr<RobotStatus> FrankaRobot::readStatus()
   std::string method = "ExecutionStatus";
   std::vector<std::string> path = kExecutionControlPath;
 
-  auto error_status = std::make_unique<FrankaRobotStatus>();
-
-  error_status->error_message = "Struttura di default. Errore nella lettura dei dati sullo stato.";
-  error_status->has_error = true;
-
   path.push_back(method);
 
   bool success = client_->readValue(path, output_value);
@@ -284,10 +277,10 @@ std::unique_ptr<RobotStatus> FrankaRobot::readStatus()
 
       return robotStatus;
 
-    } else {return error_status;}
+    }
+  }
 
-  } else {return error_status;}
-
+  return nullptr;
 }
 
 

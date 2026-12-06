@@ -122,6 +122,7 @@ void FrankaFsmNode::waitForWorkflow(Workflow & workflow, const WorkflowDefinitio
 
   bool stop_sent = false;
   std::optional<std::chrono::steady_clock::time_point> stop_deadline;
+  std::optional<std::chrono::steady_clock::time_point> completion_deadline;
   bool decision_prompt_shown = false;
   std::vector<WorkflowDecision> decision_prompt_snapshot;
   std::optional<WorkflowDecision> selected_decision;
@@ -269,6 +270,16 @@ void FrankaFsmNode::waitForWorkflow(Workflow & workflow, const WorkflowDefinitio
     }
 
     failure_detected = failure_detected || workflow.release_failed;
+    const bool all_steps_completed = workflow.current_step >= definition.steps.size();
+    if (!stop_sent && !failure_detected && all_steps_completed && !all_terminal) {
+      const auto now = std::chrono::steady_clock::now();
+      if (!completion_deadline) {
+        completion_deadline = now + kWorkflowStepTimeout;
+      } else if (now >= *completion_deadline) {
+        std::cout << "Timeout workflow: mancano esiti terminali delle task dopo 60 secondi.\n";
+        failure_detected = true;
+      }
+    }
 
     if (failure_detected && !stop_sent) {
       std::cout << "Workflow interrotto: invio STOP ai partecipanti attivi.\n";
@@ -317,7 +328,6 @@ void FrankaFsmNode::waitForWorkflow(Workflow & workflow, const WorkflowDefinitio
         [](const auto & participant) {
           return participant.state == ParticipantState::Completed;
         });
-      const bool all_steps_completed = workflow.current_step >= definition.steps.size();
       const bool release_can_finish = workflow.release_started && all_completed &&
         !workflow.release_failed && !failure_detected;
 
@@ -527,20 +537,16 @@ void FrankaFsmNode::advanceStepWorkflow(Workflow & workflow, const WorkflowDefin
           }
 
         targets.emplace_back(&*participant, ref.checkpoint);
-
-        std::cout << "Via libera previsto per " << participant->robot_id
-              << ", task " << participant->request_id
-              << ", checkpoint " << ref.checkpoint << '\n';
       }
 
       workflow.release_started = true;
       workflow.step_deadline = std::chrono::steady_clock::now() + kWorkflowStepTimeout;
       for(const auto & [participant, checkpoint_id] : targets){
         
-        const auto release_id = sendReleaseCheckpoint(participant->robot_id, participant->request_id, checkpoint_id);
+        const auto release_id = sendReleaseCheckpoint(workflow, *participant, checkpoint_id);
 
-        if(!release_id){
-          std::cout << "Errore durante tentativo di invio del messaggio";
+        if (!release_id) {
+          std::cout << "Invio Release annullato per " << participant->robot_id << ".\n";
           workflow.release_failed = true;
           return;
         }
@@ -620,32 +626,55 @@ void FrankaFsmNode::advanceStepWorkflow(Workflow & workflow, const WorkflowDefin
 }
 
 std::optional<std::uint64_t> FrankaFsmNode::sendReleaseCheckpoint(
-    const std::string & robot_id,
-    std::uint64_t target_task_request_id,
-    const std::string & checkpoint_id){
+  const Workflow & workflow,
+  const WorkflowParticipant & target,
+  const std::string & checkpoint_id)
+{
+  if (target.request_id == 0 || checkpoint_id.empty()) {
+    return std::nullopt;
+  }
 
-    const auto channel_it = channel_.find(robot_id);
-    if(channel_it == channel_.end() || target_task_request_id == 0 || checkpoint_id.empty()){
+  // Serialize the last status check and publication with the result callback.
+  std::lock_guard<std::mutex> lock(state_mutex_);
+  for (const auto & participant : workflow.participants) {
+    if (participant.state == ParticipantState::Completed) {
+      continue;
+    }
 
+    const auto channel = channel_.find(participant.robot_id);
+    if (channel == channel_.end() || participant.request_id == 0 ||
+      participant.state == ParticipantState::Failed ||
+      participant.state == ParticipantState::Cancelled)
+    {
       return std::nullopt;
     }
 
-    auto & channel = channel_it->second;
-    franka_interfaces::msg::BridgeCommand msg;
-
-    msg.command = franka_interfaces::msg::BridgeCommand::COMMAND_RELEASE_CHECKPOINT;
-    msg.target_task_request_id = target_task_request_id;
-    msg.checkpoint_id = checkpoint_id;
-  
-    {
-      std::lock_guard<std::mutex> lock(state_mutex_);
-      msg.request_id = next_request_id_++;
-      channel.pending_commands_.emplace(msg.request_id, CommandType::ReleaseCheckpoint);
+    const auto result = channel->second.terminal_workflow_results_.find(participant.request_id);
+    if (result != channel->second.terminal_workflow_results_.end()) {
+      if (result->second != ParticipantState::Completed) {
+        return std::nullopt;
+      }
+    } else if (channel->second.pending_commands_.count(participant.request_id) == 0) {
+      return std::nullopt;
     }
-
-    channel.command_publisher_->publish(msg);
-    return msg.request_id;
   }
+
+  const auto channel = channel_.find(target.robot_id);
+  if (channel == channel_.end() ||
+    channel->second.pending_commands_.count(target.request_id) == 0)
+  {
+    return std::nullopt;
+  }
+
+  franka_interfaces::msg::BridgeCommand msg;
+  msg.command = franka_interfaces::msg::BridgeCommand::COMMAND_RELEASE_CHECKPOINT;
+  msg.target_task_request_id = target.request_id;
+  msg.checkpoint_id = checkpoint_id;
+  msg.request_id = next_request_id_++;
+  channel->second.pending_commands_.emplace(msg.request_id, CommandType::ReleaseCheckpoint);
+  channel->second.command_publisher_->publish(msg);
+  return msg.request_id;
+}
 
 
 
