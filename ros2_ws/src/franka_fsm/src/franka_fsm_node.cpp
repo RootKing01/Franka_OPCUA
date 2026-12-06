@@ -115,9 +115,11 @@ bool FrankaFsmNode::answerPendingDecision(
   
   while (true) {
     std::cout << "Codice decisione: " << std::flush;
-    if (!std::getline(std::cin, input)) {
+    const auto decision_line = readConsoleLine(true);
+    if (!decision_line) {
       return false;
     }
+    input = *decision_line;
     std::istringstream input_stream(input);
     std::string extra_value;
     if (input == "s" || input == "S") {
@@ -221,11 +223,9 @@ void FrankaFsmNode::waitForComplexTask(
       continue;
     }
 
-    pollfd input_fd{STDIN_FILENO, POLLIN, 0};
-    const int poll_result = ::poll(&input_fd, 1, 0);
-    if (poll_result > 0 && (input_fd.revents & (POLLIN | POLLHUP))) {
-      std::string input;
-      if (!std::getline(std::cin, input) || input == "s" || input == "S") {
+    const auto input_line = readConsoleLine(false);
+    if (input_line) {
+      if (*input_line == "s" || *input_line == "S") {
         sendCommand(robot_id, CommandType::Stop);
         stop_sent = true;
         std::cout << "STOP inviato; attendo la fine della task.\n";
@@ -257,7 +257,8 @@ std::optional<std::uint64_t> FrankaFsmNode::sendCommand(
   const std::string & taskName,
   const std::string & parameter,
   const std::vector<std::string> & operationPose,
-  const std::optional<geometry_msgs::msg::Pose> & pose)
+  const std::optional<geometry_msgs::msg::Pose> & pose,
+  bool track_stop_result)
 {
 
   const auto channel_it = channel_.find(robot_id);
@@ -350,6 +351,9 @@ std::optional<std::uint64_t> FrankaFsmNode::sendCommand(
   {
     std::lock_guard<std::mutex> lock(state_mutex_);
     channel.pending_commands_[request_id] = command;
+    if (command == CommandType::Stop && track_stop_result) {
+      channel.stop_results_.emplace(request_id, std::nullopt);
+    }
     channel.state_ = FsmState::WaitingForResult;
     if (command == CommandType::ExecuteTask ||
       command == CommandType::ExecuteComplexTask ||
@@ -417,6 +421,21 @@ void FrankaFsmNode::createRobotChannel(const std::string &robot_id)
 
       const CommandType command = pending->second;
       channel.pending_commands_.erase(pending);
+
+      if (command == CommandType::Stop) {
+        const auto stop = channel.stop_results_.find(msg->request_id);
+        if (stop != channel.stop_results_.end()) {
+          stop->second = msg->status;
+        }
+      }
+
+      if (command == CommandType::ReleaseCheckpoint){
+        channel.release_results_.emplace(msg->request_id, msg->status);
+        state_condition_.notify_all();
+        return;
+      }
+
+
       if (command == CommandType::ExecuteComplexTask) {
         channel.terminal_workflow_results_[msg->request_id] =
           msg->status == franka_interfaces::msg::BridgeResult::STATUS_COMPLETED ?
@@ -647,5 +666,48 @@ WorkflowCatalog loadWorkflowCatalog(std::string yaml_path){
 
 }
 
+
+std::optional<std::string> FrankaFsmNode::readConsoleLine(bool blocking)
+{
+  while (rclcpp::ok() && !console_closed_) {
+    pollfd input_fd{STDIN_FILENO, POLLIN, 0};
+    const int poll_result = ::poll(&input_fd, 1, blocking ? -1 : 0);
+    if (poll_result <= 0) {
+      if (blocking) {
+        continue;
+      }
+      return std::nullopt;
+    }
+    if (!(input_fd.revents & (POLLIN | POLLHUP))) {
+      if (blocking) {
+        continue;
+      }
+      return std::nullopt;
+    }
+
+    char character = 0;
+    const auto bytes_read = ::read(STDIN_FILENO, &character, 1);
+    if (bytes_read <= 0) {
+      console_closed_ = true;
+      if (!console_input_buffer_.empty()) {
+        auto line = std::move(console_input_buffer_);
+        console_input_buffer_.clear();
+        return line;
+      }
+      return std::nullopt;
+    }
+
+    if (character == '\n') {
+      auto line = std::move(console_input_buffer_);
+      console_input_buffer_.clear();
+      if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
+      }
+      return line;
+    }
+    console_input_buffer_.push_back(character);
+  }
+  return std::nullopt;
+}
 
 } //namespace franka_fsm

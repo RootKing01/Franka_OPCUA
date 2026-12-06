@@ -2,6 +2,8 @@
 #define FRANKA_FSM__WORKFLOW_HPP_
 
 #include <cstdint>
+#include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
 #include <unordered_set>
@@ -38,10 +40,25 @@ namespace franka_fsm
       ParticipantState state{ParticipantState::Pending};
     };
 
+    struct ReleaseRequest {
+      std::string robot_id;
+      std::uint64_t request_id;
+    };
+
+    struct StopRequest {
+      std::string robot_id;
+      std::uint64_t request_id;
+    };
+
     struct Workflow {
       std::uint64_t workflow_id{0};
       std::vector<WorkflowParticipant> participants;
       std::size_t current_step{0};
+      std::vector<ReleaseRequest> release_requests;
+      std::vector<StopRequest> stop_requests;
+      std::optional<std::chrono::steady_clock::time_point> step_deadline;
+      bool release_started{false};
+      bool release_failed{false};
     };
 
 

@@ -21,9 +21,11 @@ void FrankaFsmNode::runInteractiveMenu()
 
     showMainMenu(task_active);
 
-    if (!std::getline(std::cin, choice)) {
+    const auto choice_line = readConsoleLine(true);
+    if (!choice_line) {
       break;
     }
+    choice = *choice_line;
 
     if (choice == "1") {
       showAvailableCommands();
@@ -56,7 +58,7 @@ void FrankaFsmNode::runInteractiveMenu()
 
     auto request = readCommandRequest(task_active);
     if (!request.has_value()) {
-      if (std::cin.eof()) {
+      if (console_closed_) {
         break;
       }
       continue;
@@ -160,9 +162,11 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
   bool task_active)
 {
   std::string choice;
-  if (!std::getline(std::cin, choice)) {
+  const auto choice_line = readConsoleLine(true);
+  if (!choice_line) {
     return std::nullopt;
   }
+  choice = *choice_line;
 
   if (choice == "0") {
     return std::nullopt;
@@ -180,11 +184,11 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
       std::cout << "  - " << entry.first << '\n';
     }
     
-    std::string workflow_input;
-    std::cout << "Inserisci il workflow da eseguire:";
-    if (!std::getline(std::cin, workflow_input)) {
+    const auto workflow_line = readConsoleLine(true);
+    if (!workflow_line) {
       return std::nullopt;
     }
+    std::string workflow_input = *workflow_line;
 
     const auto work = workflow_catalog_.find(workflow_input);
 
@@ -207,9 +211,12 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
         std::string robot_id;
 
         std::cout << "Robot ID: " << std::flush;
-        if (!std::getline(std::cin, robot_id)) {
+        const auto robot_line = readConsoleLine(true);
+        if (!robot_line) {
           return std::nullopt;
         }
+        robot_id = *robot_line;
+
         if (channel_.find(robot_id) == channel_.end()) {
           std::cout << "Robot ID non configurato.\n";
           continue;
@@ -246,9 +253,12 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
     first_robot = false;
   }
   std::cout << "): " << std::flush;
-  if (!std::getline(std::cin, request.robot_id)) {
-    return std::nullopt;
+  {
+    const auto robot_line = readConsoleLine(true);
+    if (!robot_line) return std::nullopt;
+    request.robot_id = *robot_line;
   }
+
   if (channel_.find(request.robot_id) == channel_.end()) {
     std::cout << "Robot ID non configurato.\n";
     return std::nullopt;
@@ -269,9 +279,9 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
       }
     }
     std::cout << "ID task: " << std::flush;
-    if (!std::getline(std::cin, request.parameter)) {
-      return std::nullopt;
-    }
+    const auto parameter_line = readConsoleLine(true);
+    if (!parameter_line) return std::nullopt;
+    request.parameter = *parameter_line;
   } else if (choice == "3") {
     request.command = CommandType::Stop;
   } else if (choice == "4") {
@@ -290,22 +300,21 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
     request.command = CommandType::MoveToNamedPose;
     std::cout << "Inserisci ID task: " << std::flush;
 
-    if (!std::getline(std::cin, request.task_name)) {
-      return std::nullopt;
-    }
+    const auto task_line = readConsoleLine(true);
+    if (!task_line) return std::nullopt;
+    request.task_name = *task_line;
 
     std::cout << "Inserisci ID posa: " << std::flush;
-
-    if (!std::getline(std::cin, request.parameter)) {
-      return std::nullopt;
-    }
+    const auto pose_line = readConsoleLine(true);
+    if (!pose_line) return std::nullopt;
+    request.parameter = *pose_line;
 
     while (true) {
       std::cout << "Inserisci target_pose_variable o 0 per terminare: " << std::flush;
-      std::string pose_id;
-      if (!std::getline(std::cin, pose_id)) {
-        return std::nullopt;
-      }
+      const auto pose_id_line = readConsoleLine(true);
+      if (!pose_id_line) return std::nullopt;
+      const auto & pose_id = *pose_id_line;
+
       if (pose_id == "0") {
         break;
       }
@@ -317,22 +326,20 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
   } else if (choice == "11") {
     std::cout << "ID posa: " << std::flush;
     request.command = CommandType::SaveCurrentPose;
-    if (!std::getline(std::cin, request.parameter)) {
-      return std::nullopt;
-    }
+    const auto pose_line = readConsoleLine(true);
+    if (!pose_line) return std::nullopt;
+    request.parameter = *pose_line;
   } else if (choice == "12") {
     request.command = CommandType::SaveExplicitPose;
     std::cout << "ID posa: " << std::flush;
-    if (!std::getline(std::cin, request.parameter)) {
-      return std::nullopt;
-    }
+    const auto pose_id_line = readConsoleLine(true);
+    if (!pose_id_line) return std::nullopt;
+    request.parameter = *pose_id_line;
 
     std::cout << "Inserisci x y z qx qy qz qw: " << std::flush;
-    std::string pose_input;
-    if (!std::getline(std::cin, pose_input)) {
-      return std::nullopt;
-    }
-    std::istringstream pose_stream(pose_input);
+    const auto pose_input_line = readConsoleLine(true);
+    if (!pose_input_line) return std::nullopt;
+    std::istringstream pose_stream(*pose_input_line);
     std::array<double, 7> values{};
     std::string extra_value;
     if (!(pose_stream >> values[0] >> values[1] >> values[2] >>
@@ -352,13 +359,12 @@ std::optional<FrankaFsmNode::CommandRequest> FrankaFsmNode::readCommandRequest(
     explicit_pose.orientation.z = values[5];
     explicit_pose.orientation.w = values[6];
     request.pose = explicit_pose;
-  
-  }else if (choice == "13") {
+  } else if (choice == "13") {
     request.command = CommandType::ExecuteComplexTask;
     std::cout << "ID task complessa: " << std::flush;
-    if (!std::getline(std::cin, request.parameter)) {
-      return std::nullopt;
-    }
+    const auto complex_task_line = readConsoleLine(true);
+    if (!complex_task_line) return std::nullopt;
+    request.parameter = *complex_task_line;
   } else {
     std::cout << "Comando non valido.\n";
     return std::nullopt;

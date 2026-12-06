@@ -40,6 +40,8 @@ private:
   std::uint64_t next_request_id_{1};
   std::uint64_t next_workflow_id_{1};
   std::mutex state_mutex_;
+  std::string console_input_buffer_;
+  bool console_closed_{false};
 
   enum class CommandType
   {
@@ -56,7 +58,8 @@ private:
     SaveCurrentPose,
     SaveExplicitPose,
     ExecuteComplexTask,
-    Workflow
+    Workflow,
+    ReleaseCheckpoint
   };
 
   struct CommandRequest
@@ -94,6 +97,8 @@ private:
     std::queue<franka_interfaces::msg::DecisionRequest> pending_decisions_;
     std::unordered_map<std::uint64_t, CommandType> pending_commands_;
     std::unordered_map<std::uint64_t, ParticipantState> terminal_workflow_results_;
+    std::unordered_map<std::uint64_t, std::uint8_t> release_results_;
+    std::unordered_map<std::uint64_t, std::optional<std::uint8_t>> stop_results_;
 
     std::vector<std::string> available_task_ids_;
     bool task_active_{false};
@@ -133,7 +138,8 @@ private:
     const std::string & task_name = "",
     const std::string & parameter = "",
     const std::vector<std::string> & operationPose = {},
-    const std::optional<geometry_msgs::msg::Pose> & pose = std::nullopt);
+    const std::optional<geometry_msgs::msg::Pose> & pose = std::nullopt,
+    bool track_stop_result = false);
 
   std::string operationsPosePrint(const std::vector<std::string> & operationPose);
   void showMainMenu(bool task_active) const;
@@ -144,6 +150,7 @@ private:
   bool answerPendingDecision(
     const std::string & robot_id,
     const std::vector<std::string> & stop_targets = {});
+  
   void waitForComplexTask(const std::string & robot_id, std::uint64_t request_id);
   void executeWorkflow(const WorkflowRequest & request);
   void createRobotChannel(const std::string &robot_id);
@@ -154,6 +161,13 @@ private:
 
   void waitForWorkflow(Workflow & workflow, const WorkflowDefinition & definition, AdvanceWorkflow advance);
   void advanceStepWorkflow(Workflow & workflow, const WorkflowDefinition & definition);
+  std::optional<std::uint64_t> sendReleaseCheckpoint(
+    const std::string & robot_id,
+    std::uint64_t target_task_request_id,
+    const std::string & checkpoint_id
+  );
+
+  std::optional<std::string> readConsoleLine(bool blocking);
 
 
 
