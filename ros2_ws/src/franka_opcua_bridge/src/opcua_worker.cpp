@@ -721,9 +721,33 @@ FrankaCommandResult OpcuaWorker::executeCommand(const FrankaRobotCommand & comma
         return result;
       }
 
-      if (process_state != checkpoint->waiting_state || abort_requested_.load()) {
+      if (process_state != checkpoint->waiting_state) {
         result.status = FrankaCommandStatus::Rejected;
-        result.message = "Checkpoint is no longer waiting or STOP is pending";
+        result.message = "Checkpoint is no longer waiting";
+        result.finished_at = std::chrono::steady_clock::now();
+        return result;
+      }
+
+      const auto status = franka_->readStatus();
+      if (!status || status->has_error) {
+        result.status = FrankaCommandStatus::Failed;
+        result.message = "Cannot confirm robot execution status before checkpoint release";
+        result.finished_at = std::chrono::steady_clock::now();
+        return result;
+      }
+
+      if (!status->is_running || status->active_task_id.empty() ||
+        status->active_task_id != active_task_->command.parameter)
+      {
+        result.status = FrankaCommandStatus::Rejected;
+        result.message = "Target task is no longer running";
+        result.finished_at = std::chrono::steady_clock::now();
+        return result;
+      }
+
+      if (abort_requested_.load()) {
+        result.status = FrankaCommandStatus::Rejected;
+        result.message = "STOP is pending";
         result.finished_at = std::chrono::steady_clock::now();
         return result;
       }
