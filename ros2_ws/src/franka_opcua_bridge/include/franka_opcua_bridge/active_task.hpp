@@ -19,13 +19,6 @@ namespace franka_opcua_bridge{
         ApplyingDecision
     };
     
-    //La scrittura che il worker è pronto ad applicare per il checkpoint corrente
-    struct PendingRelease {
-        std::string checkpoint_id;
-        std::string variable_key;
-        std::int32_t value;
-    };
-
     struct ActiveTask {
         
         FrankaRobotCommand command;
@@ -41,8 +34,8 @@ namespace franka_opcua_bridge{
         std::optional<std::chrono::steady_clock::time_point> decision_wait_started;
         std::optional<std::chrono::steady_clock::time_point> status_unavailable_since;
         std::optional<std::chrono::steady_clock::time_point> next_stop_retry;
-        std::optional<PendingRelease> pending_release;
-        bool release_checkpoint_observed{false};
+        std::optional<ReleaseCheckpointConfig> pending_release;
+        std::optional<std::int32_t> observed_release_state;
     };
 
 }

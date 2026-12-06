@@ -3,7 +3,7 @@
 
 #include <cstdint>
 #include <string>
-#include <optional>
+#include <vector>
 
 namespace franka_opcua_bridge{
 
@@ -17,7 +17,6 @@ namespace franka_opcua_bridge{
     struct ReleaseCheckpointConfig {
         std::int32_t waiting_state;
         std::string checkpoint_id;
-        std::string variable_key;
         std::int32_t value;
     };
 
@@ -29,7 +28,8 @@ namespace franka_opcua_bridge{
         std::string decision_code_key;
         std::int32_t initial_decision_code;
         std::string object_weight_key;
-        std::optional<ReleaseCheckpointConfig> release_checkpoint;
+        std::string release_variable_key;
+        std::vector<ReleaseCheckpointConfig> release_checkpoints;
     };
 
 }

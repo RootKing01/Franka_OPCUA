@@ -63,15 +63,15 @@ std::optional<ComplexTaskConfig> complexTaskConfigFor(ComplexTaskKind kind, cons
         "decision_code",
         0,
         "object_weight",
-        std::nullopt};
+        {},
+        {}};
 
-      if(task_id == "ricevi_pezzo"){
-        config.release_checkpoint = ReleaseCheckpointConfig{
-          2,  //valore che la task scrive in process_state
-          "in_attesa", // Id del checkpoint usato in workflows.yaml
-          "continue", // chiave OPC UA che la task controlla
-          1 //valore che il worker scrive al via libera
-        };
+      if (task_id == "prepara_pezzo") {
+        config.release_variable_key = "continue";
+        config.release_checkpoints = {{2, "pezzo_pronto", 1}, {3, "pezzo_lasciato", 2}};
+      } else if (task_id == "ricevi_pezzo") {
+        config.release_variable_key = "continue";
+        config.release_checkpoints = {{2, "in_attesa", 1}, {3, "presa_confermata", 2}};
       }
 
       return config;
@@ -703,10 +703,8 @@ FrankaCommandResult OpcuaWorker::executeCommand(const FrankaRobotCommand & comma
       }
 
       const auto & config = active_task_->config;
-      const auto & checkpoint = config.release_checkpoint;
-      if (!checkpoint || !active_task_->pending_release ||
-        active_task_->pending_release->checkpoint_id != command.checkpoint_id)
-      {
+      const auto & checkpoint = active_task_->pending_release;
+      if (!checkpoint || checkpoint->checkpoint_id != command.checkpoint_id) {
         result.status = FrankaCommandStatus::Rejected;
         result.message = "Task is not waiting at the requested checkpoint";
         result.finished_at = std::chrono::steady_clock::now();
@@ -752,8 +750,7 @@ FrankaCommandResult OpcuaWorker::executeCommand(const FrankaRobotCommand & comma
         return result;
       }
 
-      const auto & release = *active_task_->pending_release;
-      success = franka_->setIntegerVariable(release.variable_key, release.value);
+      success = franka_->setIntegerVariable(config.release_variable_key, checkpoint->value);
       message = success ? "Checkpoint released" : "Failed to write checkpoint release";
 
       if (success) {
@@ -964,12 +961,14 @@ bool OpcuaWorker::startActiveTask(const FrankaRobotCommand & command)
   if (!franka_->setIntegerVariable(
       config->decision_code_key, config->initial_decision_code) ||
     !franka_->setIntegerVariable(
-      config->process_state_key, config->initial_process_state))
+      config->process_state_key, config->initial_process_state) ||
+    (!config->release_variable_key.empty() &&
+      !franka_->setIntegerVariable(config->release_variable_key, 0)))
   {
     FrankaCommandResult result;
     result.command_id = command.command_id;
     result.status = FrankaCommandStatus::Failed;
-    result.message = "Failed to reset decision variables before starting task";
+    result.message = "Failed to reset task variables before starting task";
     result.finished_at = std::chrono::steady_clock::now();
     populateCommandTimings(command, result, started_at);
     recordCommandTimings(performance_monitor_, result);
@@ -1388,26 +1387,20 @@ void OpcuaWorker::processObjectHandlingTask()
     config.process_state_key.c_str(),
     process_state);
 
-  const auto & checkpoint = config.release_checkpoint;
-
-  if(checkpoint && process_state == checkpoint->waiting_state)
-  {
+  const auto checkpoint = std::find_if(
+    config.release_checkpoints.begin(), config.release_checkpoints.end(),
+    [process_state](const auto & candidate) { return candidate.waiting_state == process_state; });
+  if (checkpoint != config.release_checkpoints.end()) {
     active_task_->decision_requested_for_checkpoint = false;
 
-    if(!active_task_->release_checkpoint_observed){
-    
-      active_task_->pending_release = PendingRelease{
-        checkpoint->checkpoint_id,
-        checkpoint->variable_key,
-        checkpoint->value
-      };
+    if (active_task_->observed_release_state != process_state) {
+      active_task_->pending_release = *checkpoint;
+      active_task_->observed_release_state = process_state;
 
       pushTaskEvent(TaskCheckpointEvent{
         active_task_->command.command_id,
         checkpoint->checkpoint_id
       });
-
-      active_task_->release_checkpoint_observed = true;
 
       RCLCPP_INFO(
         workerLogger(), "In attesa del via libera a '%s'",
@@ -1418,11 +1411,8 @@ void OpcuaWorker::processObjectHandlingTask()
 
   }
 
-  if(active_task_->release_checkpoint_observed){
-    active_task_->release_checkpoint_observed = false;
-    active_task_->pending_release.reset();
-  }
-
+  active_task_->observed_release_state.reset();
+  active_task_->pending_release.reset();
 
   if (process_state != config.waiting_decision_state) {
     active_task_->decision_requested_for_checkpoint = false;
