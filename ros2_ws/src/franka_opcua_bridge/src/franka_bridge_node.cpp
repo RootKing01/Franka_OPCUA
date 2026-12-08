@@ -456,6 +456,8 @@ RobotConfig loadRobotConfig(
       {
         complex_tasks.emplace(task_id, ComplexTaskKind::ObjectHandling);
       
+      } else if(kind_name == "single_object_handling"){
+        complex_tasks.emplace(task_id, ComplexTaskKind::SingleObjectHandling);
       } else {
         
         throw std::runtime_error("Tipo di task complessa non riconosciuta: " + kind_name);

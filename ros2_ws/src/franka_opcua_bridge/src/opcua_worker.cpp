@@ -76,6 +76,19 @@ std::optional<ComplexTaskConfig> complexTaskConfigFor(ComplexTaskKind kind, cons
 
       return config;
     }
+    case ComplexTaskKind::SingleObjectHandling: {
+      ComplexTaskConfig config{
+        "process_state",
+        0,
+        1,
+        "decision_code",
+        0,
+        "object_weight",
+        {},
+        {}};
+      
+      return config;
+    }
     case ComplexTaskKind::Undefined:
       return std::nullopt;
   }
@@ -497,7 +510,10 @@ void OpcuaWorker::run()
     
     // Le task complesse vengono avviate in modalità asincrona.
     // Il worker continuerà a monitorarle nelle iterazioni successive.
-    if (command->type == FrankaCommandType::ExecuteComplexTask) {
+    if (command->type == FrankaCommandType::ExecuteComplexTask && command->complex_task_kind == ComplexTaskKind::SingleObjectHandling) {
+        startSingleRobotActiveTask(*command);
+        continue;
+      } else if (command->type == FrankaCommandType::ExecuteComplexTask) {
         startActiveTask(*command);
         continue;
       }
@@ -1012,6 +1028,93 @@ bool OpcuaWorker::startActiveTask(const FrankaRobotCommand & command)
   return true;
 }
 
+bool OpcuaWorker::startSingleRobotActiveTask(const FrankaRobotCommand & command){
+
+   if (active_task_.has_value()) {
+    RCLCPP_WARN(workerLogger(), "Impossibile avviare una nuova task: una task e' gia' attiva");
+    return false;
+  }
+
+  const auto started_at = std::chrono::steady_clock::now();
+  const auto config = complexTaskConfigFor(command.complex_task_kind, command.parameter);
+  if (!config) {
+    FrankaCommandResult result;
+    result.command_id = command.command_id;
+    result.status = FrankaCommandStatus::Rejected;
+    result.message = "Unsupported complex task kind";
+    result.finished_at = std::chrono::steady_clock::now();
+    populateCommandTimings(command, result, started_at);
+    recordCommandTimings(performance_monitor_, result);
+    pushResult(std::move(result));
+    return false;
+  }
+
+  const auto status = franka_->readStatus();
+  if (!status || status->has_error || status->is_running) {
+    FrankaCommandResult result;
+    result.command_id = command.command_id;
+    result.status = FrankaCommandStatus::Failed;
+    result.message = !status ? "Unable to read robot status before task start" :
+      (status->has_error ? status->error_message : "Another robot task is already running");
+    result.finished_at = std::chrono::steady_clock::now();
+    populateCommandTimings(command, result, started_at);
+    recordCommandTimings(performance_monitor_, result);
+    pushResult(std::move(result));
+    return false;
+  }
+
+  if (!franka_->setIntegerVariable(
+      config->decision_code_key, config->initial_decision_code) ||
+    !franka_->setIntegerVariable(
+      config->process_state_key, config->initial_process_state))
+  {
+    FrankaCommandResult result;
+    result.command_id = command.command_id;
+    result.status = FrankaCommandStatus::Failed;
+    result.message = "Failed to reset task variables before starting task";
+    result.finished_at = std::chrono::steady_clock::now();
+    populateCommandTimings(command, result, started_at);
+    recordCommandTimings(performance_monitor_, result);
+    pushResult(std::move(result));
+    return false;
+  }
+
+  const TaskExecutionResult task_result =
+    franka_->startNamedTask(command.parameter);
+
+  if (task_result.state != TaskState::Starting) {
+    FrankaCommandResult result;
+    result.command_id = command.command_id;
+    result.status = FrankaCommandStatus::Failed;
+    result.message = task_result.message;
+    result.finished_at = std::chrono::steady_clock::now();
+
+    populateCommandTimings(command, result, started_at);
+    recordCommandTimings(performance_monitor_, result);
+    pushResult(std::move(result));
+
+    return false;
+  }
+
+  ActiveTask task;
+  task.command = command;
+  task.config = *config;
+  task.state = TaskState::Starting;
+  task.phase = TaskPhase::Monitoring;
+  task.started_at = started_at;
+  task.execution_observed = false;
+
+  active_task_ = std::move(task);
+
+  RCLCPP_INFO(
+    workerLogger(),
+    "Task %s avviata, command_id=%lu",
+    command.parameter.c_str(),
+    static_cast<unsigned long>(command.command_id));
+
+  return true;
+}
+
 bool OpcuaWorker::monitorActiveTask()
 {
   constexpr auto kExecutionTimeout = std::chrono::seconds(60);
@@ -1280,6 +1383,9 @@ void OpcuaWorker::processActiveTask()
     case ComplexTaskKind::ObjectHandling:
       processObjectHandlingTask();
       break;
+    case ComplexTaskKind::SingleObjectHandling:
+      processSingleRobotObjectHandlingTask();
+      break;
     case ComplexTaskKind::Undefined:
     default:
       completeActiveTask(
@@ -1488,6 +1594,181 @@ void OpcuaWorker::processObjectHandlingTask()
     workerLogger(),
     "[Decision] In attesa della risposta della FSM.");
 }
+
+void OpcuaWorker::processSingleRobotObjectHandlingTask(){
+  const auto & config = active_task_->config;
+  
+  // 2. Gestione di una risposta già ricevuta.
+  if (active_task_->phase == TaskPhase::WaitingDecision) {
+    auto response = takePendingDecision();
+
+    if (!response) {
+      return;
+    }
+
+    RCLCPP_INFO(
+      workerLogger(),
+      "[Decision] Risposta ricevuta: request_id=%lu decision_id=%lu code=%d",
+      static_cast<unsigned long>(response->request_id),
+      static_cast<unsigned long>(response->decision_id),
+      response->decision_code);
+
+    if (active_task_->decision_wait_started) {
+      active_task_->decision_wait_duration +=
+        std::chrono::steady_clock::now() -
+        *active_task_->decision_wait_started;
+
+      active_task_->decision_wait_started.reset();
+    }
+
+    active_task_->phase = TaskPhase::ApplyingDecision;
+  }
+
+  // 3. Applicazione della decisione sul server OPC UA.
+  if (active_task_->phase == TaskPhase::ApplyingDecision) {
+    auto response = takePendingDecision();
+
+    if (!response) {
+      RCLCPP_WARN(
+        workerLogger(),
+        "[Decision] ApplyingDecision senza risposta pendente.");
+      return;
+    }
+
+    RCLCPP_INFO(
+      workerLogger(),
+      "[Decision] Scrittura OPC UA: %s = %d",
+      config.decision_code_key.c_str(),
+      response->decision_code);
+
+    if (!franka_->setIntegerVariable(
+        config.decision_code_key,
+        response->decision_code)) {
+      RCLCPP_ERROR(
+        workerLogger(),
+        "[Decision] Errore nella scrittura di decision_code.");
+      return;
+    }
+
+    RCLCPP_INFO(
+      workerLogger(),
+      "[Decision] decision_code scritto correttamente.");
+
+    if (!completeDecision(
+        response->request_id,
+        response->decision_id)) {
+      RCLCPP_ERROR(
+        workerLogger(),
+        "[Decision] Impossibile completare la gestione della decisione.");
+      return;
+    }
+
+    RCLCPP_INFO(
+      workerLogger(),
+      "[Decision] Decisione completata. Ritorno al monitoraggio.");
+
+    active_task_->phase = TaskPhase::Monitoring;
+    return;
+  }
+
+  // 4. Se non siamo in fase di monitoraggio, non procediamo.
+  if (active_task_->phase != TaskPhase::Monitoring) {
+    return;
+  }
+
+  // 5. Lettura dello stato del processo.
+  int32_t process_state = 0;
+
+  if (!franka_->readIntegerVariable(config.process_state_key, process_state)) {
+    RCLCPP_WARN(
+      workerLogger(),
+      "[Decision] Lettura di process_state fallita.");
+    return;
+  }
+
+  RCLCPP_INFO(
+    workerLogger(),
+    "[Decision] %s = %d",
+    config.process_state_key.c_str(),
+    process_state);
+
+ 
+  if (process_state != config.waiting_decision_state) {
+    active_task_->decision_requested_for_checkpoint = false;
+    return;
+  }
+
+  if (active_task_->decision_requested_for_checkpoint) {
+    return;
+  }
+
+  // 6. Lettura del peso dell'oggetto.
+  int32_t object_weight = 0;
+
+  if (!franka_->readIntegerVariable(config.object_weight_key, object_weight)) {
+    RCLCPP_WARN(
+      workerLogger(),
+      "[Decision] Lettura di object_weight fallita.");
+    return;
+  }
+
+  RCLCPP_INFO(
+    workerLogger(),
+    "[Decision] object_weight = %d g",
+    object_weight);
+
+  // 7. Preparazione della richiesta.
+  FrankaDecisionRequest request;
+
+  request.request_id = active_task_->command.command_id;
+  request.decision_id = active_task_->next_decision_id;
+
+  request.description =
+    "L'oggetto è stato identificato. Scegliere come procedere.";
+
+  request.option_codes = {1, 2};
+  request.option_labels = {
+    "Posa l'oggetto",
+    "Incastra l'oggetto"
+  };
+
+  request.parameter_names = {"Peso oggetto"};
+  request.parameter_values = {
+    std::to_string(object_weight) + " g"
+  };
+
+  const auto request_id = request.request_id;
+  const auto decision_id = request.decision_id;
+
+  // 8. Inserimento della richiesta nella coda.
+  if (!pushDecisionRequest(std::move(request))) {
+    RCLCPP_ERROR(
+      workerLogger(),
+      "[Decision] Impossibile inserire la richiesta nella coda.");
+    return;
+  }
+
+  RCLCPP_INFO(
+    workerLogger(),
+    "[Decision] Richiesta inserita nella coda: "
+    "request_id=%lu decision_id=%lu peso=%d g",
+    static_cast<unsigned long>(request_id),
+    static_cast<unsigned long>(decision_id),
+    object_weight);
+
+  // 9. Attesa della risposta.
+  ++active_task_->next_decision_id;
+  active_task_->decision_requested_for_checkpoint = true;
+  active_task_->phase = TaskPhase::WaitingDecision;
+  active_task_->decision_wait_started =
+    std::chrono::steady_clock::now();
+
+  RCLCPP_INFO(
+    workerLogger(),
+    "[Decision] In attesa della risposta della FSM.");
+
+}
+
 
 void OpcuaWorker::printTree(const namespaceTree & node, std::size_t depth)
 {

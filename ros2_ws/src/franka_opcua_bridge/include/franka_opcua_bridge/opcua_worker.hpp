@@ -126,6 +126,8 @@ private:
 
   bool startActiveTask(const FrankaRobotCommand & command);
 
+  bool startSingleRobotActiveTask(const FrankaRobotCommand & command);
+
   bool monitorActiveTask();
 
   void completeActiveTask(FrankaCommandStatus status, const std::string & message);
@@ -137,6 +139,8 @@ private:
   void processActiveTask();
 
   void processObjectHandlingTask();
+
+  void processSingleRobotObjectHandlingTask();
 
 };
 

@@ -10,7 +10,8 @@ namespace franka_opcua_bridge{
     enum class ComplexTaskKind
     {
         Undefined,
-        ObjectHandling
+        ObjectHandling,
+        SingleObjectHandling
     };
 
     //Come riconoscere l'attesa e quale scrittura OPC UA la sblocca
