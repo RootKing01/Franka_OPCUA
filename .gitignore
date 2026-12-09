@@ -22,5 +22,3 @@ log/
 #file env per pwd login
 **/.env
 
-#file yaml per dati login
-*.yaml
