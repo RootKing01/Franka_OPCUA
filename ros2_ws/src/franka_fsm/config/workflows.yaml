@@ -3,30 +3,52 @@ workflows:
     behavior: steps
     roles:
       consegna:
-        task_id: prepara_pezzo
+        task_id: opcua_goto_right
       riceve:
-        task_id: ricevi_pezzo
+        task_id: opcua_goto_left
     steps:
       - type: wait_all
         checkpoints:
-          - {role: consegna, checkpoint: pezzo_pronto}
+          - {role: consegna, checkpoint: pezzo_lasciato}
           - {role: riceve, checkpoint: in_attesa}
       - type: release
         checkpoints:
+          - {role: consegna, checkpoint: pezzo_lasciato}
           - {role: riceve, checkpoint: in_attesa}
+      
+  montaggio_batteria:
+    behavior: steps
+    roles:
+      postazione_1:
+        task_id: opcua_battery_right
+      postazione_2:
+        task_id: opcua_battery_left
+    steps:
       - type: wait_all
         checkpoints:
-          - {role: riceve, checkpoint: presa_confermata}
+          - {role: postazione_1, checkpoint: pronto}
+          - {role: postazione_2, checkpoint: pronto}
       - type: release
         checkpoints:
-          - {role: consegna, checkpoint: pezzo_pronto}
+          - {role: postazione_1, checkpoint: pronto}
+          - {role: postazione_2, checkpoint: pronto}
+  
+  scambio_pezzo:
+    behavior: steps
+    roles:
+      consegna:
+        task_id: opcua_goto_right
+      riceve:
+        task_id: opcua_goto_left
+    steps:
       - type: wait_all
         checkpoints:
-          - {role: consegna, checkpoint: pezzo_lasciato}
+          - {role: consegna, checkpoint: in_posizione}
+          - {role: riceve, checkpoint: in_attesa}
       - type: release
         checkpoints:
-          - {role: consegna, checkpoint: pezzo_lasciato}
-          - {role: riceve, checkpoint: presa_confermata}
+          - {role: consegna, checkpoint: in_posizione}
+          - {role: riceve, checkpoint: in_attesa}
 
   ripartenza_congiunta:
     behavior: steps

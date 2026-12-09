@@ -142,6 +142,8 @@ private:
 
   void processSingleRobotObjectHandlingTask();
 
+  void processBatteryMounting();
+
 };
 
 

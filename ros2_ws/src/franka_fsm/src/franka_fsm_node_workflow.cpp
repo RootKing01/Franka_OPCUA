@@ -10,7 +10,7 @@ namespace franka_fsm
 {
 namespace
 {
-constexpr auto kWorkflowStepTimeout = std::chrono::seconds(60);
+constexpr auto kWorkflowStepTimeout = std::chrono::seconds(120);
 }
 
 void FrankaFsmNode::executeWorkflow(const WorkflowRequest & request)

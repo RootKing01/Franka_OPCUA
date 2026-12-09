@@ -66,10 +66,10 @@ std::optional<ComplexTaskConfig> complexTaskConfigFor(ComplexTaskKind kind, cons
         {},
         {}};
 
-      if (task_id == "prepara_pezzo") {
+      if (task_id == "opcua_goto_right") {
         config.release_variable_key = "continue";
         config.release_checkpoints = {{2, "pezzo_pronto", 1}, {3, "pezzo_lasciato", 2}};
-      } else if (task_id == "ricevi_pezzo") {
+      } else if (task_id == "opcua_goto_left") {
         config.release_variable_key = "continue";
         config.release_checkpoints = {{2, "in_attesa", 1}, {3, "presa_confermata", 2}};
       }
@@ -87,6 +87,28 @@ std::optional<ComplexTaskConfig> complexTaskConfigFor(ComplexTaskKind kind, cons
         {},
         {}};
       
+      return config;
+    }
+    case ComplexTaskKind::BatteryMounting: {
+      ComplexTaskConfig config{
+        "process_state",
+        0,
+        1,
+        {},
+        {},
+        {},
+        {},
+        {}
+      };
+
+      if (task_id == "opcua_battery_right") {
+        config.release_variable_key = "process_state";
+        config.release_checkpoints = {{1, "pronto", 2}};
+      } else if (task_id == "opcua_battery_left") {
+        config.release_variable_key = "process_state";
+        config.release_checkpoints = {{1, "pronto", 2}};
+      }
+
       return config;
     }
     case ComplexTaskKind::Undefined:
@@ -974,8 +996,9 @@ bool OpcuaWorker::startActiveTask(const FrankaRobotCommand & command)
     return false;
   }
 
-  if (!franka_->setIntegerVariable(
-      config->decision_code_key, config->initial_decision_code) ||
+  
+  if ((!config->decision_code_key.empty() && !franka_->setIntegerVariable(
+      config->decision_code_key, config->initial_decision_code)) ||
     !franka_->setIntegerVariable(
       config->process_state_key, config->initial_process_state) ||
     (!config->release_variable_key.empty() &&
@@ -1117,7 +1140,7 @@ bool OpcuaWorker::startSingleRobotActiveTask(const FrankaRobotCommand & command)
 
 bool OpcuaWorker::monitorActiveTask()
 {
-  constexpr auto kExecutionTimeout = std::chrono::seconds(60);
+  constexpr auto kExecutionTimeout = std::chrono::seconds(120);
   constexpr auto kStopRetryInterval = std::chrono::seconds(1);
   const auto now = std::chrono::steady_clock::now();
   auto active_duration = now - active_task_->started_at -
@@ -1385,6 +1408,9 @@ void OpcuaWorker::processActiveTask()
       break;
     case ComplexTaskKind::SingleObjectHandling:
       processSingleRobotObjectHandlingTask();
+      break;
+    case ComplexTaskKind::BatteryMounting:
+      processBatteryMounting();
       break;
     case ComplexTaskKind::Undefined:
     default:
@@ -1769,6 +1795,55 @@ void OpcuaWorker::processSingleRobotObjectHandlingTask(){
 
 }
 
+void OpcuaWorker::processBatteryMounting(){
+ const auto & config = active_task_->config;
+
+  // 1. Lettura dello stato del processo.
+  int32_t process_state = 0;
+
+  if (!franka_->readIntegerVariable(config.process_state_key, process_state)) {
+    RCLCPP_WARN(
+      workerLogger(),
+      "[Decision] Lettura di process_state fallita.");
+    return;
+  }
+
+  RCLCPP_INFO(
+    workerLogger(),
+    "[Decision] %s = %d",
+    config.process_state_key.c_str(),
+    process_state);
+
+  const auto checkpoint = std::find_if(
+    config.release_checkpoints.begin(), config.release_checkpoints.end(),
+    [process_state](const auto & candidate) { return candidate.waiting_state == process_state; });
+  if (checkpoint != config.release_checkpoints.end()) {
+  
+    if (active_task_->observed_release_state != process_state) {
+      active_task_->pending_release = *checkpoint;
+      active_task_->observed_release_state = process_state;
+
+      pushTaskEvent(TaskCheckpointEvent{
+        active_task_->command.command_id,
+        checkpoint->checkpoint_id
+      });
+
+      RCLCPP_INFO(
+        workerLogger(), "In attesa del via libera a '%s'",
+        checkpoint->checkpoint_id.c_str());
+    }
+
+    return;
+
+  }
+
+  active_task_->observed_release_state.reset();
+  active_task_->pending_release.reset();
+  
+  return;
+ 
+
+}
 
 void OpcuaWorker::printTree(const namespaceTree & node, std::size_t depth)
 {

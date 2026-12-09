@@ -4,13 +4,15 @@ robots:
     username: "user"
     password_env: "FRANKA_PASS"
     complex_tasks:
-      "opcua_goto_workflow": object_handling
+      "opcua_goto_right": object_handling
       "opcua_goto": single_object_handling
+      "opcua_battery_right": mounting_battery
 
   left:
     endpoint: "address"
     username: "user"
     password_env: "FRANKA_PASS"
     complex_tasks:
-      "opcua_goto_workflow": object_handling
+      "opcua_goto_left": object_handling
       "opcua_goto": single_object_handling
+      "opcua_battery_left": mounting_battery
