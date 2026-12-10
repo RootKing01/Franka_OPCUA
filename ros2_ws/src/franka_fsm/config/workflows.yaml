@@ -37,32 +37,27 @@ workflows:
     behavior: steps
     roles:
       consegna:
-        task_id: opcua_goto_right
+        task_id: opcua_exchange_piece_right
       riceve:
-        task_id: opcua_goto_left
+        task_id: opcua_exchange_piece_left
     steps:
       - type: wait_all
         checkpoints:
-          - {role: consegna, checkpoint: in_posizione}
+          - {role: consegna, checkpoint: pezzo_pronto}
           - {role: riceve, checkpoint: in_attesa}
       - type: release
         checkpoints:
-          - {role: consegna, checkpoint: in_posizione}
           - {role: riceve, checkpoint: in_attesa}
-
-  ripartenza_congiunta:
-    behavior: steps
-    roles:
-      primo:
-        task_id: prepara_primo
-      secondo:
-        task_id: prepara_secondo
-    steps:
       - type: wait_all
         checkpoints:
-          - {role: primo, checkpoint: pronto}
-          - {role: secondo, checkpoint: pronto}
+          - {role: riceve, checkpoint: presa_confermata}
       - type: release
         checkpoints:
-          - {role: primo, checkpoint: pronto}
-          - {role: secondo, checkpoint: pronto}
+          - {role: consegna, checkpoint: pezzo_pronto}
+      - type: wait_all
+        checkpoints:
+          - {role: consegna, checkpoint: pezzo_lasciato}
+      - type: release
+        checkpoints:
+          - {role: consegna, checkpoint: pezzo_lasciato}
+          - {role: riceve, checkpoint: presa_confermata}

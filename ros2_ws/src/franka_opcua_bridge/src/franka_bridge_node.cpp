@@ -461,6 +461,9 @@ RobotConfig loadRobotConfig(
       
       } else if (kind_name == "mounting_battery"){
         complex_tasks.emplace(task_id, ComplexTaskKind::BatteryMounting);
+      
+      } else if(kind_name == "exchange_piece") {
+        complex_tasks.emplace(task_id, ComplexTaskKind::ExchangePiece);
       } else {
         throw std::runtime_error("Tipo di task complessa non riconosciuta: " + kind_name);
 

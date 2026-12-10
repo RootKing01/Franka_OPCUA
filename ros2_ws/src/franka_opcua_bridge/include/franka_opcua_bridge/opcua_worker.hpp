@@ -144,6 +144,8 @@ private:
 
   void processBatteryMounting();
 
+  void processPieceExchange();
+
 };
 
 

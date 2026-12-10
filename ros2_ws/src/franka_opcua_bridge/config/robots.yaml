@@ -7,6 +7,7 @@ robots:
       "opcua_goto_right": object_handling
       "opcua_goto": single_object_handling
       "opcua_battery_right": mounting_battery
+      "opcua_exchange_piece_right": exchange_piece
 
   left:
     endpoint: "address"
@@ -16,3 +17,4 @@ robots:
       "opcua_goto_left": object_handling
       "opcua_goto": single_object_handling
       "opcua_battery_left": mounting_battery
+      "opcua_exchange_piece_left": exchange_piece

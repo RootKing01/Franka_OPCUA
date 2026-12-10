@@ -111,6 +111,30 @@ std::optional<ComplexTaskConfig> complexTaskConfigFor(ComplexTaskKind kind, cons
 
       return config;
     }
+    case ComplexTaskKind::ExchangePiece: {
+      
+      ComplexTaskConfig config = {
+        "process_state",
+        0,
+        {},
+        {},
+        {},
+        {},
+        {},
+        {}
+      };
+
+      if (task_id == "opcua_exchange_piece_right"){
+        config.release_variable_key = "process_state";
+        config.release_checkpoints = {{1, "pezzo_pronto", 2}, {3, "pezzo_lasciato", 4}};
+      
+      } else if (task_id == "opcua_exchange_piece_left") {
+        config.release_variable_key = "process_state";
+        config.release_checkpoints = {{1, "in_attesa", 2}, {3, "presa_confermata", 4}};
+      }
+
+      return config;
+    }
     case ComplexTaskKind::Undefined:
       return std::nullopt;
   }
@@ -1412,6 +1436,9 @@ void OpcuaWorker::processActiveTask()
     case ComplexTaskKind::BatteryMounting:
       processBatteryMounting();
       break;
+    case ComplexTaskKind::ExchangePiece:
+      processPieceExchange();
+      break;
     case ComplexTaskKind::Undefined:
     default:
       completeActiveTask(
@@ -1842,6 +1869,56 @@ void OpcuaWorker::processBatteryMounting(){
   
   return;
  
+
+}
+
+void OpcuaWorker::processPieceExchange(){
+
+  const auto & config = active_task_->config;
+
+  // 1. Lettura dello stato del processo.
+  int32_t process_state = 0;
+
+  if (!franka_->readIntegerVariable(config.process_state_key, process_state)) {
+    RCLCPP_WARN(
+      workerLogger(),
+      "[Decision] Lettura di process_state fallita.");
+    return;
+  }
+
+  RCLCPP_INFO(
+    workerLogger(),
+    "[Decision] %s = %d",
+    config.process_state_key.c_str(),
+    process_state);
+
+  const auto checkpoint = std::find_if(
+    config.release_checkpoints.begin(), config.release_checkpoints.end(),
+    [process_state](const auto & candidate) { return candidate.waiting_state == process_state; });
+  if (checkpoint != config.release_checkpoints.end()) {
+
+    if (active_task_->observed_release_state != process_state) {
+      active_task_->pending_release = *checkpoint;
+      active_task_->observed_release_state = process_state;
+
+      pushTaskEvent(TaskCheckpointEvent{
+        active_task_->command.command_id,
+        checkpoint->checkpoint_id
+      });
+
+      RCLCPP_INFO(
+        workerLogger(), "In attesa del via libera a '%s'",
+        checkpoint->checkpoint_id.c_str());
+    }
+
+    return;
+
+  }
+
+  active_task_->observed_release_state.reset();
+  active_task_->pending_release.reset();
+
+  return;
 
 }
 

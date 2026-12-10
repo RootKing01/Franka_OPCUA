@@ -12,7 +12,8 @@ namespace franka_opcua_bridge{
         Undefined,
         ObjectHandling,
         SingleObjectHandling,
-        BatteryMounting
+        BatteryMounting,
+        ExchangePiece
     };
 
     //Come riconoscere l'attesa e quale scrittura OPC UA la sblocca
